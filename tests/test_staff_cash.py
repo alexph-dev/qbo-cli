@@ -146,7 +146,16 @@ class TestRefuse:
 
     @pytest.mark.parametrize(
         "path",
-        ["./refundreceipt", "x/../refundreceipt", "refundreceip%74", "refundreceipt?operation=void&operation=update"],
+        [
+            "./refundreceipt",
+            "x/../refundreceipt",
+            "refundreceip%74",
+            "refundreceipt?operation=void&operation=update",
+            "x/%2e%2e/refundreceipt",
+            "x/.%2E/refundreceipt",
+            "x/%252e%252e/refundreceipt",
+            "x\\..\\refundreceipt",
+        ],
     )
     def test_raw_path_variants_refused(self, client, fake_config, fake_token_mgr, path):
         with pytest.raises(SystemExit):

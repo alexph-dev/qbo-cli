@@ -10,7 +10,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Iterator
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 from qbo_cli.client import QBOClient
 from qbo_cli.errors import die
@@ -172,7 +172,10 @@ def raw_write_target(method: str, path: str) -> str | None:
     if method.upper() != "POST":
         return None
     target, _, query = path.partition("?")
-    entity = posixpath.normpath(f"/{target}").strip("/").split("/", 1)[0]
+    decoded = unquote(target)
+    if "%" in decoded or "\\" in decoded:
+        return target
+    entity = posixpath.normpath(f"/{decoded}").strip("/").split("/", 1)[0]
     operations = parse_qs(query).get("operation", [])
     if entity.lower() != "batch" and operations and all(op.lower() in UNGUARDED_OPERATIONS for op in operations):
         return None
