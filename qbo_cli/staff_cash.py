@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from urllib.parse import parse_qs
+from urllib.parse import parse_qsl
 
 from qbo_cli.client import QBOClient
 from qbo_cli.errors import die
@@ -177,7 +177,9 @@ def raw_write_target(method: str, path: str) -> str | None:
     if not _PLAIN_PATH.fullmatch(target):
         return target
     entity = target.strip("/").split("/", 1)[0]
-    operations = parse_qs(query).get("operation", [])
-    if entity.lower() != "batch" and operations and all(op.lower() in UNGUARDED_OPERATIONS for op in operations):
+    operations = [
+        value.lower() for key, value in parse_qsl(query, keep_blank_values=True) if key.lower() == "operation"
+    ]
+    if entity.lower() != "batch" and len(operations) == 1 and operations[0] in UNGUARDED_OPERATIONS:
         return None
     return entity

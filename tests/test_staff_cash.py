@@ -156,6 +156,8 @@ class TestRefuse:
             "x/%252e%252e/refundreceipt",
             "x\\..\\refundreceipt",
             "refundreceipt#/../x",
+            "refundreceipt?operation=void&Operation=update",
+            "refundreceipt?operation=void&operation",
             "refundreceipt//../x",
         ],
     )
@@ -343,6 +345,7 @@ class TestHelpers:
             ("POST", "/purchase/", "purchase"),
             ("post", "purchase?operation=update", "purchase"),
             ("POST", "purchase?operation=delete", None),
+            ("POST", "purchase?Operation=VOID", None),
             ("POST", "batch?operation=delete", "batch"),
             ("POST", "x/../purchase", "x/../purchase"),
             ("POST", "../purchase", "../purchase"),
