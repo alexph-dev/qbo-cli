@@ -3,7 +3,7 @@
     "client_id": "YOUR_PRODUCTION_CLIENT_ID",
     "client_secret": "YOUR_PRODUCTION_CLIENT_SECRET",
     "redirect_uri": "http://localhost:8844/callback",
-    "staff_cash_account_pattern": "^(?!\\[Owner\\]).*\\bCash$",
+    "staff_cash_account_pattern": "^(?!\\[Owner\\]).*\\bCash(?: \\[[^\\]]+\\])?$",
     "staff_cash_chats": [
       "-1001111111111",
       "-1002222222222"

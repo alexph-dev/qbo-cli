@@ -189,7 +189,7 @@ qbo get Customer 5 | jq '.Customer.CompanyName = "New Name"' | qbo update Custom
 
 ### Staff-cash booking source
 
-When a profile sets `staff_cash_account_pattern` (regex on the account's FullyQualifiedName) and `staff_cash_chats` (Bot API chat ids), `create`, `update` and `raw POST` refuse a Purchase, SalesReceipt, RefundReceipt, Deposit, Transfer, JournalEntry, Payment, BillPayment or Bill that touches a matching account unless `--source` links a message (`t.me/c/<id>/<msg>` or the topic form) in one of those chats. Any `--source` link is appended to `PrivateNote` when absent. Void, delete and reads are not checked.
+When a profile sets `staff_cash_account_pattern` (regex on the account's FullyQualifiedName) and `staff_cash_chats` (Bot API chat ids), `create`, `update` and `raw POST` refuse a Purchase, SalesReceipt, RefundReceipt, Deposit, Transfer, JournalEntry, Payment, BillPayment or Bill (including `batch` items) whose body, or stored transaction when updating, references a matching account unless `--source` links a message (`t.me/c/<id>/<msg>` or the topic form) in one of those chats. Any `--source` link is appended to `PrivateNote` when absent. Void, delete and reads are not checked.
 
 ```bash
 qbo create RefundReceipt --source https://t.me/c/1111111111/1200 < refund.json

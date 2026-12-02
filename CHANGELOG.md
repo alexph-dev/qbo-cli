@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Feature: staff-cash booking guard. `create`, `update` and `raw POST` refuse a transaction that touches a staff-cash account unless `--source` links a message in an allowlisted chat, and append that link to `PrivateNote`. Enabled per profile by `staff_cash_account_pattern` and `staff_cash_chats`.
+- Feature: staff-cash booking guard. `create`, `update` and `raw POST` refuse a transaction (including `batch` items) whose body, or stored transaction when updating, references a staff-cash account unless `--source` links a message in an allowlisted chat, and append that link to `PrivateNote`. Enabled per profile by `staff_cash_account_pattern` and `staff_cash_chats`.
 
 ## 0.9.0 (2026-04-11)
 

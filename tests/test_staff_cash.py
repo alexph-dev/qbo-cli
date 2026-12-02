@@ -36,6 +36,8 @@ def _fake_request(method, path, params=None, json_body=None, raw_response=False)
         ids = re.findall(r"'(\d+)'", params["query"])
         rows = [{"Id": i, "FullyQualifiedName": ACCOUNTS[i]} for i in ids if i in ACCOUNTS]
         return {"QueryResponse": {"Account": rows}}
+    if method == "GET" and path == "payment/8":
+        return {"Payment": {"Id": "8", "DepositToAccountRef": {"value": "204"}}}
     if method == "GET":
         return {"Purchase": {"Id": "9", "PrivateNote": "stored note"}}
     return {"echo": json_body}
@@ -128,6 +130,33 @@ class TestRefuse:
         with pytest.raises(SystemExit):
             _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("777"), entity="Deposit")
         assert "unresolved account id '777'" in capsys.readouterr().err
+        assert _writes(client) == []
+
+    def test_sparse_update_of_stored_staff_cash_refused(self, client, fake_config, fake_token_mgr):
+        body = {"Id": "8", "SyncToken": "2", "sparse": True, "TotalAmt": 900}
+        with pytest.raises(SystemExit):
+            _run(cmd_update, client, fake_config, fake_token_mgr, body, entity="Payment")
+        assert _writes(client) == []
+
+    def test_raw_batch_item_refused(self, client, fake_config, fake_token_mgr):
+        body = {"BatchItemRequest": [{"bId": "1", "operation": "create", "RefundReceipt": _refund_receipt("204")}]}
+        with pytest.raises(SystemExit):
+            _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="batch")
+        assert _writes(client) == []
+
+    @pytest.mark.parametrize(
+        "path",
+        ["./refundreceipt", "x/../refundreceipt", "refundreceip%74", "refundreceipt?operation=void&operation=update"],
+    )
+    def test_raw_path_variants_refused(self, client, fake_config, fake_token_mgr, path):
+        with pytest.raises(SystemExit):
+            _run(cmd_raw, client, fake_config, fake_token_mgr, _refund_receipt("204"), method="POST", path=path)
+        assert _writes(client) == []
+
+    def test_non_alpha_entity_refused(self, client, fake_config, fake_token_mgr):
+        with pytest.raises(SystemExit):
+            _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("204"), entity="RefundReceipt?")
+        assert _writes(client) == []
 
     def test_raw_post_refused(self, client, fake_config, fake_token_mgr):
         with pytest.raises(SystemExit):
@@ -185,6 +214,26 @@ class TestAllow:
         (write,) = _writes(client)
         assert write.kwargs["json_body"]["PrivateNote"] == f"stored note\n{SLIP_CHAT_LINK}"
 
+    def test_raw_sparse_update_appends_to_stored_note(self, client, fake_config, fake_token_mgr):
+        body = {"Id": "9", "SyncToken": "1", "sparse": True, "AccountRef": {"value": "204"}}
+        _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="purchase", source=SLIP_CHAT_LINK)
+        (write,) = _writes(client)
+        assert write.kwargs["json_body"]["PrivateNote"] == f"stored note\n{SLIP_CHAT_LINK}"
+
+    def test_wrapped_body_note_goes_inside(self, client, fake_config, fake_token_mgr):
+        body = {"RefundReceipt": _refund_receipt("204", note="x")}
+        _run(cmd_create, client, fake_config, fake_token_mgr, body, entity="RefundReceipt", source=SLIP_CHAT_LINK)
+        (write,) = _writes(client)
+        assert write.kwargs["json_body"] == {
+            "RefundReceipt": {**_refund_receipt("204"), "PrivateNote": f"x\n{SLIP_CHAT_LINK}"}
+        }
+
+    def test_link_prefix_in_note_is_not_a_match(self, client, fake_config, fake_token_mgr):
+        body = _refund_receipt("204", note=f"{SLIP_CHAT_LINK}0")
+        _run(cmd_create, client, fake_config, fake_token_mgr, body, entity="Deposit", source=SLIP_CHAT_LINK)
+        (write,) = _writes(client)
+        assert write.kwargs["json_body"]["PrivateNote"] == f"{SLIP_CHAT_LINK}0\n{SLIP_CHAT_LINK}"
+
     def test_guard_off_without_configured_pattern(self, client, fake_config, fake_token_mgr):
         fake_config.staff_cash_account_pattern = None
         _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("204"), entity="Deposit")
@@ -236,9 +285,10 @@ class TestHelpers:
     @pytest.mark.parametrize(
         ("method", "path", "target"),
         [
-            ("POST", "purchase", ("purchase", False)),
-            ("post", "purchase?operation=update", ("purchase", True)),
+            ("POST", "/purchase/", "purchase"),
+            ("post", "purchase?operation=update", "purchase"),
             ("POST", "purchase?operation=delete", None),
+            ("POST", "purchase?operation=void&operation=update", "purchase"),
             ("GET", "purchase/9", None),
         ],
     )

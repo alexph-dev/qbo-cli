@@ -47,7 +47,7 @@ def cmd_get(args, config, token_mgr):
 def cmd_create(args, config, token_mgr):
     body = _read_stdin_json()
     client = _make_client(config, token_mgr)
-    guard_write(client, args.entity, body, args.source, is_update=False)
+    guard_write(client, args.entity, body, args.source)
     result = client.create(args.entity, body)
     _emit_result(result, args)
 
@@ -55,7 +55,7 @@ def cmd_create(args, config, token_mgr):
 def cmd_update(args, config, token_mgr):
     body = _read_stdin_json()
     client = _make_client(config, token_mgr)
-    guard_write(client, args.entity, body, args.source, is_update=True)
+    guard_write(client, args.entity, body, args.source)
     result = client.update(args.entity, body)
     _emit_result(result, args)
 
@@ -92,6 +92,6 @@ def cmd_raw(args, config, token_mgr):
         body = _read_optional_stdin_json()
     target = raw_write_target(args.method, args.path)
     if body is not None and target is not None:
-        guard_write(client, target[0], body, args.source, is_update=target[1])
+        guard_write(client, target, body, args.source)
     result = client.raw(args.method, args.path, body)
     _emit_result(result, args)
