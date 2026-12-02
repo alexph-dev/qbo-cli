@@ -38,6 +38,8 @@ def fake_config():
     cfg.redirect_uri = "http://localhost:8844/callback"
     cfg.realm_id = "1234567890"
     cfg.sandbox = False
+    cfg.staff_cash_chats = frozenset()
+    cfg.staff_cash_account_pattern = None
     return cfg
 
 
@@ -77,6 +79,7 @@ def make_args(**overrides) -> argparse.Namespace:
         "sql": "SELECT * FROM Customer",
         "max_pages": 100,
         "list_reports": False,
+        "source": None,
     }
     defaults.update(overrides)
     return argparse.Namespace(**defaults)

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Feature: staff-cash booking guard. `create`, `update` and `raw POST` refuse a transaction that touches a staff-cash account unless `--source` links a message in an allowlisted chat, and append that link to `PrivateNote`. Enabled per profile by `staff_cash_account_pattern` and `staff_cash_chats`.
+
 ## 0.9.0 (2026-04-11)
 
 - Refactor: marathon split of `qbo_cli/cli.py` (1936 → 109 LOC, −94%) into 13 cohesive modules following Uncle Bob → Fowler → Beck → Metz → Henney → Cannon passes. Zero CLI behavior change.

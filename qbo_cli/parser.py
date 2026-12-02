@@ -27,6 +27,15 @@ def _add_output_arg(
     )
 
 
+def _add_source_arg(parser: argparse.ArgumentParser) -> None:
+    """Add the --source booking-source link argument to a write subcommand."""
+    parser.add_argument(
+        "--source",
+        default=None,
+        help="t.me link to the slip or accounting message (required for staff-cash transactions)",
+    )
+
+
 def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     """Build the top-level CLI parser and auth subparser."""
     parser = argparse.ArgumentParser(
@@ -81,11 +90,13 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     # ── create ──
     create_p = subs.add_parser("create", help="Create an entity (JSON on stdin)")
     create_p.add_argument("entity", help="Entity type")
+    _add_source_arg(create_p)
     _add_output_arg(create_p)
 
     # ── update ──
     update_p = subs.add_parser("update", help="Update an entity (JSON on stdin)")
     update_p.add_argument("entity", help="Entity type")
+    _add_source_arg(update_p)
     _add_output_arg(update_p)
 
     # ── delete ──
@@ -123,6 +134,7 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     raw_p = subs.add_parser("raw", help="Make a raw API request")
     raw_p.add_argument("method", help="HTTP method (GET, POST, PUT, DELETE)")
     raw_p.add_argument("path", help="API path after /v3/company/{realm}/")
+    _add_source_arg(raw_p)
     _add_output_arg(raw_p)
 
     # ── gl-report ──
