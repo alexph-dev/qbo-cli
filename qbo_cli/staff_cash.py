@@ -7,10 +7,9 @@ profile's ``staff_cash_chats``.
 
 from __future__ import annotations
 
-import posixpath
 import re
 from collections.abc import Iterator
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs
 
 from qbo_cli.client import QBOClient
 from qbo_cli.errors import die
@@ -29,6 +28,7 @@ GUARDED_ENTITIES = frozenset(
     }
 )
 UNGUARDED_OPERATIONS = frozenset({"delete", "void"})
+_PLAIN_PATH = re.compile(r"/?[A-Za-z]+(?:/[A-Za-z0-9]+)*/?")
 _TME_PRIVATE_LINK = re.compile(r"^(?:https?://)?t\.me/c/(\d+)/\d+(?:/\d+)?/?$")
 
 
@@ -168,14 +168,15 @@ def raw_write_target(method: str, path: str) -> str | None:
 
     Returns:
         None for non-POST requests and pure delete/void operations on an entity.
+        A path that is not plain letter/digit segments is returned whole, so the
+        letters-only entity check refuses it while the guard is on.
     """
     if method.upper() != "POST":
         return None
     target, _, query = path.partition("?")
-    decoded = unquote(target)
-    if "%" in decoded or "\\" in decoded:
+    if not _PLAIN_PATH.fullmatch(target):
         return target
-    entity = posixpath.normpath(f"/{decoded}").strip("/").split("/", 1)[0]
+    entity = target.strip("/").split("/", 1)[0]
     operations = parse_qs(query).get("operation", [])
     if entity.lower() != "batch" and operations and all(op.lower() in UNGUARDED_OPERATIONS for op in operations):
         return None

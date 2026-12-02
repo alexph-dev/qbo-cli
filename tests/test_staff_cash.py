@@ -155,6 +155,8 @@ class TestRefuse:
             "x/.%2E/refundreceipt",
             "x/%252e%252e/refundreceipt",
             "x\\..\\refundreceipt",
+            "refundreceipt#/../x",
+            "refundreceipt//../x",
         ],
     )
     def test_raw_path_variants_refused(self, client, fake_config, fake_token_mgr, path):
@@ -342,8 +344,8 @@ class TestHelpers:
             ("post", "purchase?operation=update", "purchase"),
             ("POST", "purchase?operation=delete", None),
             ("POST", "batch?operation=delete", "batch"),
-            ("POST", "x/../purchase", "purchase"),
-            ("POST", "../purchase", "purchase"),
+            ("POST", "x/../purchase", "x/../purchase"),
+            ("POST", "../purchase", "../purchase"),
             ("POST", "invoice/12/send", "invoice"),
             ("POST", "purchase?operation=void&operation=update", "purchase"),
             ("GET", "purchase/9", None),
