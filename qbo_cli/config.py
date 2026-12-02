@@ -24,6 +24,7 @@ class Config:
         self.realm_id: str = ""
         self.sandbox: bool = False
         self.staff_cash_chats: frozenset[str] = frozenset()
+        self.staff_cash_receipt_chats: frozenset[str] = frozenset()
         self.staff_cash_account_pattern: str | None = None
         self._load()
 
@@ -41,6 +42,8 @@ class Config:
         self.realm_id = os.environ.get("QBO_REALM_ID", file_cfg.get("realm_id", ""))
         self.sandbox = _coerce_sandbox(file_cfg.get("sandbox", False))
         self.staff_cash_chats = frozenset(str(chat) for chat in file_cfg.get("staff_cash_chats", ()))
+        receipt_chats = file_cfg.get("staff_cash_receipt_chats", ())
+        self.staff_cash_receipt_chats = frozenset(str(chat) for chat in receipt_chats)
         self.staff_cash_account_pattern = file_cfg.get("staff_cash_account_pattern")
 
     def validate(self) -> None:

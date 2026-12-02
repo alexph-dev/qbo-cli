@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Feature: staff-cash booking guard. `create`, `update` and `raw POST` refuse a transaction (including `batch` items) whose body, or stored transaction when updating, references a staff-cash account unless `--source` links a message in an allowlisted chat, and append that link to `PrivateNote`. Enabled per profile by `staff_cash_account_pattern` and `staff_cash_chats`.
+- The optional per-profile `staff_cash_receipt_chats` allowlist accepts guest-cash confirmations for Payment and SalesReceipt creates when `DepositToAccountRef` is the only staff-cash reference. All other staff-cash writes require a source from `staff_cash_chats`, including updates and strict items in mixed batches.
 
 ## 0.9.0 (2026-04-11)
 

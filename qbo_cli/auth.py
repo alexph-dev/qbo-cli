@@ -377,7 +377,7 @@ def _collect_setup_credentials(existing: dict) -> tuple:
 
 
 def _build_profile_section(existing: dict, profile: str, creds: tuple) -> dict:
-    """Assemble a profile section, preserving realm_id and sandbox where present."""
+    """Assemble a profile section, preserving realm, sandbox and booking rules."""
     client_id, client_secret, redirect_uri = creds
     section: dict = {
         "client_id": client_id,
@@ -390,6 +390,9 @@ def _build_profile_section(existing: dict, profile: str, creds: tuple) -> dict:
         section["sandbox"] = existing["sandbox"]
     elif profile == "dev":
         section["sandbox"] = True
+    for key in ("staff_cash_account_pattern", "staff_cash_chats", "staff_cash_receipt_chats"):
+        if key in existing:
+            section[key] = existing[key]
     return section
 
 

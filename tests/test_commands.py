@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import sys
 from contextlib import ExitStack, suppress
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from qbo_cli.auth import TokenManager
 from qbo_cli.cli import _resolve_profile, main
 from qbo_cli.cli_options import _resolve_fmt
 from qbo_cli.client import QBOClient
@@ -20,6 +22,7 @@ from qbo_cli.commands import (
     cmd_update,
     cmd_void,
 )
+from qbo_cli.config import Config
 from qbo_cli.gl_report import _fetch_gl_data, _resolve_customer, cmd_gl_report
 from qbo_cli.report_registry import (
     _REPORT_ALIAS_MAP,
@@ -866,6 +869,31 @@ class TestCmdAuthSetup:
         assert "prod" in data
         assert data["prod"]["client_id"] == "new-id"
         assert data["prod"]["client_secret"] == "new-secret"
+
+    def test_setup_preserves_staff_cash_config(
+        self, tmp_path: Path, fake_config: Config, fake_token_mgr: TokenManager
+    ) -> None:
+        """Keep staff-cash rules when refreshing the existing profile credentials."""
+        from qbo_cli.auth import cmd_auth_setup
+
+        cash_config = {
+            "staff_cash_account_pattern": r"\bCash$",
+            "staff_cash_chats": [-1001],
+            "staff_cash_receipt_chats": [-1002],
+        }
+        config_file = tmp_path / "config.json"
+        config_file.write_text(json.dumps({"prod": cash_config}))
+        args = make_args(command="auth", auth_command="setup")
+
+        with (
+            patch("qbo_cli.auth.CONFIG_PATH", config_file),
+            patch("qbo_cli.auth.QBO_DIR", tmp_path),
+            patch("builtins.input", side_effect=["new-id", "new-secret", ""]),
+        ):
+            cmd_auth_setup(args, fake_config, fake_token_mgr)
+
+        saved = json.loads(config_file.read_text())["prod"]
+        assert {key: saved[key] for key in cash_config} == cash_config
 
     def test_setup_writes_dev_profile_preserves_prod(self, tmp_path, fake_config, fake_token_mgr):
         from qbo_cli.auth import cmd_auth_setup

@@ -39,6 +39,7 @@ def fake_config():
     cfg.realm_id = "1234567890"
     cfg.sandbox = False
     cfg.staff_cash_chats = frozenset()
+    cfg.staff_cash_receipt_chats = frozenset()
     cfg.staff_cash_account_pattern = None
     return cfg
 

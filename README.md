@@ -189,7 +189,11 @@ qbo get Customer 5 | jq '.Customer.CompanyName = "New Name"' | qbo update Custom
 
 ### Staff-cash booking source
 
-When a profile sets `staff_cash_account_pattern` (regex on the account's FullyQualifiedName) and `staff_cash_chats` (Bot API chat ids), `create`, `update` and `raw POST` refuse a Purchase, SalesReceipt, RefundReceipt, Deposit, Transfer, JournalEntry, Payment, BillPayment or Bill (including `batch` items) whose body, or stored transaction when updating, references a matching account unless `--source` links a message (`t.me/c/<id>/<msg>` or the topic form) in one of those chats. Any `--source` link is appended to `PrivateNote` when absent. Void, delete and reads are not checked.
+Set `staff_cash_account_pattern` (a regex on the account's FullyQualifiedName) and `staff_cash_chats` (a list of Bot API chat IDs) in the relevant profile in `~/.qbo/config.json`. The guard requires a `--source` message link (`t.me/c/<id>/<msg>` or the topic form) from those chats when a Purchase, SalesReceipt, RefundReceipt, Deposit, Transfer, JournalEntry, Payment, BillPayment or Bill touches staff cash. It checks the request body and the stored transaction on updates, including sparse updates.
+
+The optional `staff_cash_receipt_chats` list adds sources for Payment and SalesReceipt creates when `DepositToAccountRef` is the only staff-cash reference. Use the staff member's own confirmation that they received the guest cash. All other staff-cash writes require a source from `staff_cash_chats`. Raw POSTs follow the same rules, and each batch item is checked using its own operation. A refused item blocks the entire batch.
+
+The CLI appends the source link to `PrivateNote` when absent. Void, delete and reads are not checked.
 
 ```bash
 qbo create RefundReceipt --source https://t.me/c/1111111111/1200 < refund.json

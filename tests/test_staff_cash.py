@@ -2,32 +2,41 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
+from collections.abc import Callable
+from pathlib import Path
+from typing import Protocol
 from unittest.mock import patch
 
 import pytest
 
+from qbo_cli.auth import TokenManager
+from qbo_cli.client import QBOClient
 from qbo_cli.commands import cmd_create, cmd_raw, cmd_update
 from qbo_cli.config import Config
 from qbo_cli.staff_cash import chat_id_from_link, raw_write_target
 from tests.conftest import make_args
 
+WriteHandler = Callable[[argparse.Namespace, Config, TokenManager], None]
+
 ACCOUNTS = {
-    "29": "[Owner Priv]:Owner Cash",
-    "35": "Main Bank",
-    "204": "Ops:Jane Cash",
-    "1150040014": "Ops:Mia Cash",
-    "1150040052": "Ops:Leo Cash [Crew]",
-    "1150040085": "Ops:Kai Cash [Crew]",
-    "1150040086": "Ops:Ann Cash [Desk]",
-    "500": "Repairs",
+    "90001": "[Owner Priv]:Owner Cash",
+    "90002": "Main Bank",
+    "90003": "Ops:Jane Cash",
+    "90004": "Ops:Mia Cash",
+    "90005": "Ops:Leo Cash [Crew]",
+    "90006": "Ops:Kai Cash [Crew]",
+    "90007": "Ops:Ann Cash [Desk]",
+    "90008": "Repairs",
 }
 SLIP_CHAT_LINK = "https://t.me/c/1111111111/1200"
 ALLOWED_CHATS = frozenset({"-1001111111111", "-1002222222222", "123456789"})
 ACCOUNT_PATTERN = r"^(?!\[Owner Priv\]).*\bCash(?: \[[^\]]+\])?$"
 ACCOUNTING_TOPIC_LINK = "https://t.me/c/2222222222/590/592"
 OPERATIONS_CHAT_LINK = "https://t.me/c/1234567890/77"
+RECEIPT_CHAT_LINK = "https://t.me/c/3333333333/26"
 
 
 def _fake_request(method, path, params=None, json_body=None, raw_response=False):
@@ -36,8 +45,9 @@ def _fake_request(method, path, params=None, json_body=None, raw_response=False)
         ids = re.findall(r"'(\d+)'", params["query"])
         rows = [{"Id": i, "FullyQualifiedName": ACCOUNTS[i]} for i in ids if i in ACCOUNTS]
         return {"QueryResponse": {"Account": rows}}
-    if method == "GET" and path == "payment/8":
-        return {"Payment": {"Id": "8", "DepositToAccountRef": {"value": "204"}}}
+    if method == "GET" and path in {"payment/8", "salesreceipt/8"}:
+        entity = "Payment" if path == "payment/8" else "SalesReceipt"
+        return {entity: {"Id": "8", "DepositToAccountRef": {"value": "90003"}}}
     if method == "GET":
         return {"Purchase": {"Id": "9", "PrivateNote": "stored note"}}
     return {"echo": json_body}
@@ -46,6 +56,7 @@ def _fake_request(method, path, params=None, json_body=None, raw_response=False)
 @pytest.fixture
 def client(mock_client, fake_config):
     fake_config.staff_cash_chats = ALLOWED_CHATS
+    fake_config.staff_cash_receipt_chats = frozenset({"-1003333333333"})
     fake_config.staff_cash_account_pattern = ACCOUNT_PATTERN
     mock_client.request.side_effect = _fake_request
     with patch("qbo_cli.cli_options.QBOClient", return_value=mock_client):
@@ -77,7 +88,7 @@ def _refund_receipt(account_id: str, note: str | None = None) -> dict:
 class TestRefuse:
     def test_staff_cash_without_source_refused_before_write(self, client, fake_config, fake_token_mgr, capsys):
         # Arrange
-        body = _refund_receipt("1150040052")
+        body = _refund_receipt("90005")
         # Act
         with pytest.raises(SystemExit) as exc:
             _run(cmd_create, client, fake_config, fake_token_mgr, body, entity="RefundReceipt")
@@ -87,7 +98,7 @@ class TestRefuse:
         assert _writes(client) == []
 
     def test_staff_cash_from_wrong_chat_refused(self, client, fake_config, fake_token_mgr, capsys):
-        body = _refund_receipt("204")
+        body = _refund_receipt("90003")
         with pytest.raises(SystemExit):
             _run(
                 cmd_create,
@@ -104,8 +115,8 @@ class TestRefuse:
     def test_journal_entry_line_hit_refused(self, client, fake_config, fake_token_mgr):
         body = {
             "Line": [
-                {"JournalEntryLineDetail": {"PostingType": "Debit", "AccountRef": {"value": "500"}}},
-                {"JournalEntryLineDetail": {"PostingType": "Credit", "AccountRef": {"value": "1150040014"}}},
+                {"JournalEntryLineDetail": {"PostingType": "Debit", "AccountRef": {"value": "90008"}}},
+                {"JournalEntryLineDetail": {"PostingType": "Credit", "AccountRef": {"value": "90004"}}},
             ]
         }
         with pytest.raises(SystemExit):
@@ -115,13 +126,13 @@ class TestRefuse:
     @pytest.mark.parametrize("field", ["FromAccountRef", "ToAccountRef"])
     def test_transfer_side_refused(self, client, fake_config, fake_token_mgr, field):
         other = "ToAccountRef" if field == "FromAccountRef" else "FromAccountRef"
-        body = {field: {"value": "1150040085"}, other: {"value": "35"}, "Amount": 100}
+        body = {field: {"value": "90006"}, other: {"value": "90002"}, "Amount": 100}
         with pytest.raises(SystemExit):
             _run(cmd_create, client, fake_config, fake_token_mgr, body, entity="Transfer")
         assert _writes(client) == []
 
     def test_purchase_header_account_refused_on_update(self, client, fake_config, fake_token_mgr):
-        body = {"Id": "9", "SyncToken": "0", "AccountRef": {"value": "1150040086"}}
+        body = {"Id": "9", "SyncToken": "0", "AccountRef": {"value": "90007"}}
         with pytest.raises(SystemExit):
             _run(cmd_update, client, fake_config, fake_token_mgr, body, entity="Purchase")
         assert _writes(client) == []
@@ -139,7 +150,7 @@ class TestRefuse:
         assert _writes(client) == []
 
     def test_raw_batch_item_refused(self, client, fake_config, fake_token_mgr):
-        body = {"BatchItemRequest": [{"bId": "1", "operation": "create", "RefundReceipt": _refund_receipt("204")}]}
+        body = {"BatchItemRequest": [{"bId": "1", "operation": "create", "RefundReceipt": _refund_receipt("90003")}]}
         with pytest.raises(SystemExit):
             _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="batch")
         assert _writes(client) == []
@@ -163,11 +174,11 @@ class TestRefuse:
     )
     def test_raw_path_variants_refused(self, client, fake_config, fake_token_mgr, path):
         with pytest.raises(SystemExit):
-            _run(cmd_raw, client, fake_config, fake_token_mgr, _refund_receipt("204"), method="POST", path=path)
+            _run(cmd_raw, client, fake_config, fake_token_mgr, _refund_receipt("90003"), method="POST", path=path)
         assert _writes(client) == []
 
     def test_batch_with_url_operation_still_guarded(self, client, fake_config, fake_token_mgr):
-        body = {"BatchItemRequest": [{"bId": "1", "operation": "create", "Deposit": _refund_receipt("204")}]}
+        body = {"BatchItemRequest": [{"bId": "1", "operation": "create", "Deposit": _refund_receipt("90003")}]}
         with pytest.raises(SystemExit):
             _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="batch?operation=delete")
         assert _writes(client) == []
@@ -175,9 +186,9 @@ class TestRefuse:
     def test_batch_mixed_items_checked_per_item(self, client, fake_config, fake_token_mgr):
         body = {
             "BatchItemRequest": [
-                {"bId": "1", "operation": "delete", "Deposit": _refund_receipt("204")},
+                {"bId": "1", "operation": "delete", "Deposit": _refund_receipt("90003")},
                 {"bId": "2", "Query": "select * from Account"},
-                {"bId": "3", "operation": "create", "Deposit": _refund_receipt("1150040014")},
+                {"bId": "3", "operation": "create", "Deposit": _refund_receipt("90004")},
             ]
         }
         with pytest.raises(SystemExit):
@@ -185,14 +196,14 @@ class TestRefuse:
         assert _writes(client) == []
 
     def test_batch_without_items_refused(self, client, fake_config, fake_token_mgr):
-        body = {"batchItemRequest": [{"Deposit": _refund_receipt("204")}]}
+        body = {"batchItemRequest": [{"Deposit": _refund_receipt("90003")}]}
         with pytest.raises(SystemExit):
             _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="batch")
         assert _writes(client) == []
 
     def test_non_alpha_entity_refused(self, client, fake_config, fake_token_mgr):
         with pytest.raises(SystemExit):
-            _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("204"), entity="RefundReceipt?")
+            _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("90003"), entity="RefundReceipt?")
         assert _writes(client) == []
 
     def test_raw_post_refused(self, client, fake_config, fake_token_mgr):
@@ -202,7 +213,7 @@ class TestRefuse:
                 client,
                 fake_config,
                 fake_token_mgr,
-                _refund_receipt("204"),
+                _refund_receipt("90003"),
                 method="post",
                 path="refundreceipt?minorversion=75",
             )
@@ -211,13 +222,13 @@ class TestRefuse:
 
 class TestAllow:
     def test_allowed_chat_writes_and_records_source(self, client, fake_config, fake_token_mgr):
-        body = _refund_receipt("1150040052", note="Refund guest")
+        body = _refund_receipt("90005", note="Refund guest")
         _run(cmd_create, client, fake_config, fake_token_mgr, body, entity="RefundReceipt", source=SLIP_CHAT_LINK)
         (write,) = _writes(client)
         assert write.kwargs["json_body"]["PrivateNote"] == f"Refund guest\n{SLIP_CHAT_LINK}"
 
     def test_accounting_topic_link_allowed_without_lookup(self, client, fake_config, fake_token_mgr):
-        body = _refund_receipt("204", note=f"see {ACCOUNTING_TOPIC_LINK}")
+        body = _refund_receipt("90003", note=f"see {ACCOUNTING_TOPIC_LINK}")
         _run(
             cmd_create,
             client,
@@ -232,41 +243,41 @@ class TestAllow:
         assert all(c.args[1] != "query" for c in client.request.call_args_list)
 
     def test_non_staff_account_without_source_allowed(self, client, fake_config, fake_token_mgr):
-        _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("35"), entity="SalesReceipt")
+        _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("90002"), entity="SalesReceipt")
         (write,) = _writes(client)
         assert "PrivateNote" not in write.kwargs["json_body"]
 
     def test_owner_cash_is_not_staff_cash(self, client, fake_config, fake_token_mgr):
-        _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("29"), entity="Deposit")
+        _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("90001"), entity="Deposit")
         assert len(_writes(client)) == 1
 
     def test_unguarded_entity_skips_lookup(self, client, fake_config, fake_token_mgr):
-        body = {"Name": "X", "AccountRef": {"value": "204"}}
+        body = {"Name": "X", "AccountRef": {"value": "90003"}}
         _run(cmd_create, client, fake_config, fake_token_mgr, body, entity="Item")
         assert [c.args[0] for c in client.request.call_args_list] == ["POST"]
 
     def test_update_appends_to_stored_note(self, client, fake_config, fake_token_mgr):
-        body = {"Id": "9", "SyncToken": "1", "sparse": True, "AccountRef": {"value": "204"}}
+        body = {"Id": "9", "SyncToken": "1", "sparse": True, "AccountRef": {"value": "90003"}}
         _run(cmd_update, client, fake_config, fake_token_mgr, body, entity="Purchase", source=SLIP_CHAT_LINK)
         (write,) = _writes(client)
         assert write.kwargs["json_body"]["PrivateNote"] == f"stored note\n{SLIP_CHAT_LINK}"
 
     def test_raw_sparse_update_appends_to_stored_note(self, client, fake_config, fake_token_mgr):
-        body = {"Id": "9", "SyncToken": "1", "sparse": True, "AccountRef": {"value": "204"}}
+        body = {"Id": "9", "SyncToken": "1", "sparse": True, "AccountRef": {"value": "90003"}}
         _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="purchase", source=SLIP_CHAT_LINK)
         (write,) = _writes(client)
         assert write.kwargs["json_body"]["PrivateNote"] == f"stored note\n{SLIP_CHAT_LINK}"
 
     def test_wrapped_body_note_goes_inside(self, client, fake_config, fake_token_mgr):
-        body = {"RefundReceipt": _refund_receipt("204", note="x")}
+        body = {"RefundReceipt": _refund_receipt("90003", note="x")}
         _run(cmd_create, client, fake_config, fake_token_mgr, body, entity="RefundReceipt", source=SLIP_CHAT_LINK)
         (write,) = _writes(client)
         assert write.kwargs["json_body"] == {
-            "RefundReceipt": {**_refund_receipt("204"), "PrivateNote": f"x\n{SLIP_CHAT_LINK}"}
+            "RefundReceipt": {**_refund_receipt("90003"), "PrivateNote": f"x\n{SLIP_CHAT_LINK}"}
         }
 
     def test_link_prefix_in_note_is_not_a_match(self, client, fake_config, fake_token_mgr):
-        body = _refund_receipt("204", note=f"{SLIP_CHAT_LINK}0")
+        body = _refund_receipt("90003", note=f"{SLIP_CHAT_LINK}0")
         _run(cmd_create, client, fake_config, fake_token_mgr, body, entity="Deposit", source=SLIP_CHAT_LINK)
         (write,) = _writes(client)
         assert write.kwargs["json_body"]["PrivateNote"] == f"{SLIP_CHAT_LINK}0\n{SLIP_CHAT_LINK}"
@@ -274,9 +285,9 @@ class TestAllow:
     def test_batch_of_non_staff_items_allowed(self, client, fake_config, fake_token_mgr):
         body = {
             "BatchItemRequest": [
-                {"bId": "1", "operation": "delete", "Deposit": _refund_receipt("204")},
+                {"bId": "1", "operation": "delete", "Deposit": _refund_receipt("90003")},
                 {"bId": "2", "Query": "select * from Account"},
-                {"bId": "3", "operation": "create", "Deposit": _refund_receipt("35")},
+                {"bId": "3", "operation": "create", "Deposit": _refund_receipt("90002")},
             ]
         }
         _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="batch")
@@ -288,12 +299,12 @@ class TestAllow:
 
     def test_guard_off_without_configured_pattern(self, client, fake_config, fake_token_mgr):
         fake_config.staff_cash_account_pattern = None
-        _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("204"), entity="Deposit")
+        _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("90003"), entity="Deposit")
         assert [c.args[0] for c in client.request.call_args_list] == ["POST"]
 
     def test_profile_without_pattern_unchanged(self, client, fake_config, fake_token_mgr):
         fake_config.staff_cash_account_pattern = None
-        _run(cmd_raw, client, fake_config, fake_token_mgr, _refund_receipt("204"), method="POST", path="./deposit")
+        _run(cmd_raw, client, fake_config, fake_token_mgr, _refund_receipt("90003"), method="POST", path="./deposit")
         assert [c.args[0] for c in client.request.call_args_list] == ["POST"]
 
     def test_raw_void_not_guarded(self, client, fake_config, fake_token_mgr):
@@ -302,11 +313,323 @@ class TestAllow:
             client,
             fake_config,
             fake_token_mgr,
-            _refund_receipt("204"),
+            _refund_receipt("90003"),
             method="POST",
             path="salesreceipt?operation=void",
         )
         assert len(_writes(client)) == 1
+
+
+class ReceiptRunner(Protocol):
+    """Run a write handler with a receipt chat as the default source."""
+
+    def __call__(self, handler: WriteHandler, body: dict, /, **options: str) -> None:
+        """Pass the payload and options to the handler under test."""
+
+
+@pytest.fixture
+def run_receipt_chat(client: QBOClient, fake_config: Config, fake_token_mgr: TokenManager) -> ReceiptRunner:
+    """Adapt the write harness to default to the receipt-chat test link."""
+
+    def run(handler: WriteHandler, body: dict, /, **options: str) -> None:
+        options.setdefault("source", RECEIPT_CHAT_LINK)
+        _run(handler, client, fake_config, fake_token_mgr, body, **options)
+
+    return run
+
+
+class TestReceiptChats:
+    """Exercise the receipt-chat rule through the CLI write handlers."""
+
+    @pytest.mark.parametrize("source", [RECEIPT_CHAT_LINK, SLIP_CHAT_LINK])
+    def test_guest_payment_into_staff_cash(
+        self,
+        client: QBOClient,
+        run_receipt_chat: ReceiptRunner,
+        source: str,
+    ) -> None:
+        """Record invoice payment provenance from either allowlist."""
+        body = {
+            "CustomerRef": {"value": "51"},
+            "DepositToAccountRef": {"value": "90003"},
+            "TotalAmt": 1550,
+            "Line": [
+                {
+                    "Amount": 1550,
+                    "LinkedTxn": [{"TxnId": "42", "TxnType": "Invoice"}],
+                }
+            ],
+            "PrivateNote": "Guest balance received",
+        }
+
+        run_receipt_chat(
+            cmd_create,
+            body,
+            entity="Payment",
+            source=source,
+        )
+
+        (write,) = _writes(client)
+        assert write.args == ("POST", "payment")
+        assert write.kwargs["json_body"]["PrivateNote"] == f"Guest balance received\n{source}"
+
+    @pytest.mark.parametrize(
+        ("handler", "options"),
+        [
+            (cmd_create, {"entity": "SalesReceipt"}),
+            (cmd_raw, {"method": "POST", "path": "/salesreceipt/?minorversion=75"}),
+        ],
+    )
+    def test_sales_receipt_into_staff_cash(
+        self,
+        client: QBOClient,
+        run_receipt_chat: ReceiptRunner,
+        handler: WriteHandler,
+        options: dict[str, str],
+    ) -> None:
+        """Allow inbound sales receipts through the create and raw routes."""
+        body = _refund_receipt("90003")
+
+        run_receipt_chat(
+            handler,
+            body,
+            **options,
+        )
+
+        (write,) = _writes(client)
+        assert write.kwargs["json_body"]["PrivateNote"] == RECEIPT_CHAT_LINK
+
+    @pytest.mark.parametrize(
+        ("entity", "field"),
+        [
+            ("RefundReceipt", "DepositToAccountRef"),
+            ("Purchase", "AccountRef"),
+            ("Transfer", "ToAccountRef"),
+            ("Deposit", "DepositToAccountRef"),
+            ("JournalEntry", "AccountRef"),
+            ("Bill", "AccountRef"),
+            ("BillPayment", "BankAccountRef"),
+        ],
+    )
+    def test_other_entities_require_strict_source(
+        self,
+        client: QBOClient,
+        run_receipt_chat: ReceiptRunner,
+        entity: str,
+        field: str,
+    ) -> None:
+        """Keep the ordinary source requirement for other entities."""
+        body = {field: {"value": "90003"}}
+
+        with pytest.raises(SystemExit):
+            run_receipt_chat(
+                cmd_create,
+                body,
+                entity=entity,
+            )
+
+        assert _writes(client) == []
+
+    @pytest.mark.parametrize(
+        ("handler", "options", "fields"),
+        [
+            (cmd_update, {"entity": "SalesReceipt"}, {"Id": "8", "SyncToken": "1"}),
+            (cmd_update, {"entity": "SalesReceipt"}, {}),
+            (cmd_create, {"entity": "SalesReceipt"}, {"Id": "8"}),
+            (
+                cmd_raw,
+                {"method": "POST", "path": "salesreceipt"},
+                {"Id": "8", "sparse": True},
+            ),
+            (cmd_raw, {"method": "POST", "path": "salesreceipt?operation=update"}, {}),
+            (
+                cmd_raw,
+                {
+                    "method": "POST",
+                    "path": "salesreceipt?operation=create&Operation=update",
+                },
+                {},
+            ),
+            (cmd_raw, {"method": "POST", "path": "salesreceipt?include=void"}, {}),
+            (cmd_raw, {"method": "POST", "path": "salesreceipt/8"}, {}),
+            (cmd_raw, {"method": "POST", "path": "./salesreceipt"}, {}),
+        ],
+    )
+    def test_update_or_ambiguous_request_requires_strict_source(
+        self,
+        client: QBOClient,
+        run_receipt_chat: ReceiptRunner,
+        handler: WriteHandler,
+        options: dict[str, str],
+        fields: dict[str, str | bool],
+    ) -> None:
+        """Withhold the receipt exception on update routes and bodies."""
+        body = {**_refund_receipt("90003"), **fields}
+
+        with pytest.raises(SystemExit):
+            run_receipt_chat(
+                handler,
+                body,
+                **options,
+            )
+
+        assert _writes(client) == []
+
+    def test_raw_sparse_update_checks_stored_account(
+        self,
+        client: QBOClient,
+        run_receipt_chat: ReceiptRunner,
+    ) -> None:
+        """Find staff cash on the stored transaction of a sparse update."""
+        body = {"Id": "8", "SyncToken": "1", "sparse": True, "TotalAmt": 1550}
+
+        with pytest.raises(SystemExit):
+            run_receipt_chat(
+                cmd_raw,
+                body,
+                method="POST",
+                path="payment",
+            )
+
+        assert _writes(client) == []
+
+    @pytest.mark.parametrize("account_id", ["90002", "777"])
+    def test_requires_resolved_staff_cash_deposit(
+        self,
+        client: QBOClient,
+        run_receipt_chat: ReceiptRunner,
+        account_id: str,
+    ) -> None:
+        """Require a confirmed staff-cash destination for the exception."""
+        body = {
+            "DepositToAccountRef": {"value": account_id},
+            "Line": [{"AccountRef": {"value": "90003"}}],
+        }
+
+        with pytest.raises(SystemExit):
+            run_receipt_chat(
+                cmd_create,
+                body,
+                entity="SalesReceipt",
+            )
+
+        assert _writes(client) == []
+
+    @pytest.mark.parametrize("line_account", ["90003", "90004", "777"])
+    def test_receipt_chat_covers_only_the_deposit_ref(
+        self, client: QBOClient, run_receipt_chat: ReceiptRunner, line_account: str
+    ) -> None:
+        """Require a strict source for a separate staff-cash or unknown reference."""
+        body = {
+            "DepositToAccountRef": {"value": "90003"},
+            "Line": [
+                {
+                    "DetailType": "DiscountLineDetail",
+                    "DiscountLineDetail": {"DiscountAccountRef": {"value": line_account}},
+                }
+            ],
+        }
+
+        with pytest.raises(SystemExit):
+            run_receipt_chat(cmd_create, body, entity="SalesReceipt")
+
+        assert _writes(client) == []
+
+    @pytest.mark.parametrize(
+        "strict_item",
+        [
+            {"operation": "create", "RefundReceipt": _refund_receipt("90003")},
+            {"operation": "update", "SalesReceipt": {"Id": "8", "sparse": True}},
+            {"operation": "update", "SalesReceipt": _refund_receipt("90003")},
+            {
+                "operation": "create",
+                "SalesReceipt": {"Id": "8", **_refund_receipt("90003")},
+            },
+            {
+                "operation": "create",
+                "Operation": "update",
+                "SalesReceipt": _refund_receipt("90003"),
+            },
+        ],
+    )
+    def test_mixed_batch_refused(
+        self,
+        client: QBOClient,
+        run_receipt_chat: ReceiptRunner,
+        strict_item: dict,
+    ) -> None:
+        """Refuse the whole batch when a separate item needs a strict source."""
+        body = {
+            "BatchItemRequest": [
+                {"bId": "1", "operation": "create", "Payment": _refund_receipt("90003")},
+                {"bId": "2", **strict_item},
+            ],
+        }
+
+        with pytest.raises(SystemExit):
+            run_receipt_chat(
+                cmd_raw,
+                body,
+                method="POST",
+                path="batch",
+            )
+
+        assert _writes(client) == []
+
+    def test_receipt_batch_allowed(
+        self,
+        client: QBOClient,
+        run_receipt_chat: ReceiptRunner,
+    ) -> None:
+        """Apply the receipt exception only to the eligible batch item."""
+        body = {
+            "BatchItemRequest": [
+                {
+                    "bId": "1",
+                    "operation": "create",
+                    "SalesReceipt": _refund_receipt("90003"),
+                },
+                {
+                    "bId": "2",
+                    "operation": "create",
+                    "Purchase": {"AccountRef": {"value": "90002"}},
+                },
+            ],
+        }
+
+        run_receipt_chat(
+            cmd_raw,
+            body,
+            method="POST",
+            path="batch",
+        )
+
+        (write,) = _writes(client)
+        receipt, _ = write.kwargs["json_body"]["BatchItemRequest"]
+        assert receipt["SalesReceipt"]["PrivateNote"] == RECEIPT_CHAT_LINK
+
+    def test_missing_receipt_chat_key_fails_closed(
+        self,
+        client: QBOClient,
+        run_receipt_chat: ReceiptRunner,
+        fake_config: Config,
+        tmp_path: Path,
+    ) -> None:
+        """Load an empty receipt allowlist when the profile omits the key."""
+        cfg_file = tmp_path / "config.json"
+        cfg_file.write_text(json.dumps({"prod": {"staff_cash_account_pattern": ACCOUNT_PATTERN}}))
+        with patch("qbo_cli.config.CONFIG_PATH", cfg_file):
+            fake_config.staff_cash_receipt_chats = Config("prod").staff_cash_receipt_chats
+
+        with pytest.raises(SystemExit):
+            run_receipt_chat(
+                cmd_create,
+                _refund_receipt("90003"),
+                entity="Payment",
+            )
+
+        assert fake_config.staff_cash_receipt_chats == frozenset()
+        assert _writes(client) == []
 
 
 class TestHelpers:
@@ -357,10 +680,22 @@ class TestHelpers:
     def test_raw_write_target(self, method, path, target):
         assert raw_write_target(method, path) == target
 
-    def test_config_overrides(self, tmp_path):
+    def test_config_overrides(self, tmp_path: Path) -> None:
+        """Read both allowlists and the pattern from the selected profile."""
         cfg_file = tmp_path / "config.json"
-        cfg_file.write_text(json.dumps({"prod": {"staff_cash_chats": [-1001], "staff_cash_account_pattern": "Petty"}}))
+        cfg_file.write_text(
+            json.dumps(
+                {
+                    "prod": {
+                        "staff_cash_chats": [-1001],
+                        "staff_cash_receipt_chats": [-1002, "-1003"],
+                        "staff_cash_account_pattern": "Petty",
+                    }
+                }
+            )
+        )
         with patch("qbo_cli.config.CONFIG_PATH", cfg_file):
             cfg = Config("prod")
         assert cfg.staff_cash_chats == frozenset({"-1001"})
+        assert cfg.staff_cash_receipt_chats == frozenset({"-1002", "-1003"})
         assert cfg.staff_cash_account_pattern == "Petty"
