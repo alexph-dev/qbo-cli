@@ -153,6 +153,30 @@ class TestRefuse:
             _run(cmd_raw, client, fake_config, fake_token_mgr, _refund_receipt("204"), method="POST", path=path)
         assert _writes(client) == []
 
+    def test_batch_with_url_operation_still_guarded(self, client, fake_config, fake_token_mgr):
+        body = {"BatchItemRequest": [{"bId": "1", "operation": "create", "Deposit": _refund_receipt("204")}]}
+        with pytest.raises(SystemExit):
+            _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="batch?operation=delete")
+        assert _writes(client) == []
+
+    def test_batch_mixed_items_checked_per_item(self, client, fake_config, fake_token_mgr):
+        body = {
+            "BatchItemRequest": [
+                {"bId": "1", "operation": "delete", "Deposit": _refund_receipt("204")},
+                {"bId": "2", "Query": "select * from Account"},
+                {"bId": "3", "operation": "create", "Deposit": _refund_receipt("1150040014")},
+            ]
+        }
+        with pytest.raises(SystemExit):
+            _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="batch")
+        assert _writes(client) == []
+
+    def test_batch_without_items_refused(self, client, fake_config, fake_token_mgr):
+        body = {"batchItemRequest": [{"Deposit": _refund_receipt("204")}]}
+        with pytest.raises(SystemExit):
+            _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="batch")
+        assert _writes(client) == []
+
     def test_non_alpha_entity_refused(self, client, fake_config, fake_token_mgr):
         with pytest.raises(SystemExit):
             _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("204"), entity="RefundReceipt?")
@@ -234,9 +258,29 @@ class TestAllow:
         (write,) = _writes(client)
         assert write.kwargs["json_body"]["PrivateNote"] == f"{SLIP_CHAT_LINK}0\n{SLIP_CHAT_LINK}"
 
+    def test_batch_of_non_staff_items_allowed(self, client, fake_config, fake_token_mgr):
+        body = {
+            "BatchItemRequest": [
+                {"bId": "1", "operation": "delete", "Deposit": _refund_receipt("204")},
+                {"bId": "2", "Query": "select * from Account"},
+                {"bId": "3", "operation": "create", "Deposit": _refund_receipt("35")},
+            ]
+        }
+        _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="batch")
+        assert len(_writes(client)) == 1
+
+    def test_raw_multi_segment_unguarded_path_allowed(self, client, fake_config, fake_token_mgr):
+        _run(cmd_raw, client, fake_config, fake_token_mgr, {}, method="POST", path="invoice/12/send")
+        assert len(_writes(client)) == 1
+
     def test_guard_off_without_configured_pattern(self, client, fake_config, fake_token_mgr):
         fake_config.staff_cash_account_pattern = None
         _run(cmd_create, client, fake_config, fake_token_mgr, _refund_receipt("204"), entity="Deposit")
+        assert [c.args[0] for c in client.request.call_args_list] == ["POST"]
+
+    def test_profile_without_pattern_unchanged(self, client, fake_config, fake_token_mgr):
+        fake_config.staff_cash_account_pattern = None
+        _run(cmd_raw, client, fake_config, fake_token_mgr, _refund_receipt("204"), method="POST", path="./deposit")
         assert [c.args[0] for c in client.request.call_args_list] == ["POST"]
 
     def test_raw_void_not_guarded(self, client, fake_config, fake_token_mgr):
@@ -288,6 +332,10 @@ class TestHelpers:
             ("POST", "/purchase/", "purchase"),
             ("post", "purchase?operation=update", "purchase"),
             ("POST", "purchase?operation=delete", None),
+            ("POST", "batch?operation=delete", "batch"),
+            ("POST", "x/../purchase", "purchase"),
+            ("POST", "../purchase", "purchase"),
+            ("POST", "invoice/12/send", "invoice"),
             ("POST", "purchase?operation=void&operation=update", "purchase"),
             ("GET", "purchase/9", None),
         ],

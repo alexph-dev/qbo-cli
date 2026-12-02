@@ -7,6 +7,7 @@ profile's ``staff_cash_chats``.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Iterator
 from urllib.parse import parse_qs
@@ -147,7 +148,10 @@ def guard_write(client: QBOClient, entity: str, body: dict, source: str | None) 
     if entity.lower() != "batch":
         _guard_one(client, entity, body, source)
         return
-    for item in body.get("BatchItemRequest", []):
+    items = body.get("BatchItemRequest")
+    if client.config.staff_cash_account_pattern and not (isinstance(items, list) and items):
+        die("Refusing batch write: body has no BatchItemRequest items to check.")
+    for item in items or []:
         if str(item.get("operation", "")).lower() in UNGUARDED_OPERATIONS:
             continue
         for key, value in item.items():
@@ -163,12 +167,13 @@ def raw_write_target(method: str, path: str) -> str | None:
         path: API path after the realm, optionally with a query string.
 
     Returns:
-        None for non-POST requests and pure delete/void operations.
+        None for non-POST requests and pure delete/void operations on an entity.
     """
     if method.upper() != "POST":
         return None
     target, _, query = path.partition("?")
+    entity = posixpath.normpath(f"/{target}").strip("/").split("/", 1)[0]
     operations = parse_qs(query).get("operation", [])
-    if operations and all(op.lower() in UNGUARDED_OPERATIONS for op in operations):
+    if entity.lower() != "batch" and operations and all(op.lower() in UNGUARDED_OPERATIONS for op in operations):
         return None
-    return target.strip("/")
+    return entity
