@@ -189,11 +189,11 @@ qbo get Customer 5 | jq '.Customer.CompanyName = "New Name"' | qbo update Custom
 
 ### Staff-cash booking source
 
-Set `staff_cash_account_pattern` (a regex on the account's FullyQualifiedName) and `staff_cash_chats` (a list of Bot API chat IDs) in the relevant profile in `~/.qbo/config.json`. The guard requires a `--source` message link (`t.me/c/<id>/<msg>` or the topic form) from those chats when a Purchase, SalesReceipt, RefundReceipt, Deposit, Transfer, JournalEntry, Payment, BillPayment or Bill touches staff cash. It checks the request body and the stored transaction on updates, including sparse updates.
+Set `staff_cash_account_pattern` (a regex on the account's FullyQualifiedName) and `staff_cash_chats` (a list of Bot API chat IDs) in the relevant profile in `~/.qbo/config.json`. The guard requires a `--source` message link (`t.me/c/<id>/<msg>` or the topic form) from those chats when a Purchase, SalesReceipt, RefundReceipt, Deposit, Transfer, JournalEntry, Payment, BillPayment, Bill, CreditCardPayment or VendorCredit touches staff cash. It checks the request body and the stored transaction on updates, including sparse updates.
 
-The optional `staff_cash_receipt_chats` list adds sources for Payment and SalesReceipt creates when `DepositToAccountRef` is the only staff-cash reference. Use the staff member's own confirmation that they received the guest cash. All other staff-cash writes require a source from `staff_cash_chats`. Raw POSTs follow the same rules, and each batch item is checked using its own operation. A refused item blocks the entire batch.
+The optional `staff_cash_receipt_chats` list adds sources for Payment and SalesReceipt creates when `DepositToAccountRef` is the only staff-cash reference. Use the staff member's own confirmation that they received the guest cash. All other staff-cash writes require a source from `staff_cash_chats`. Raw POSTs follow the same rules, and each batch item is checked using its own operation. A refused item blocks the entire batch. A raw or batch `delete`/`void` skips the guard only when the operation is spelled exactly `operation=delete` or `operation=void` and the payload carries nothing but `Id`, `SyncToken` and `sparse`; `void` also needs an entity that supports it (Invoice, Payment, SalesReceipt, BillPayment).
 
-The CLI appends the source link to `PrivateNote` when absent. Void, delete and reads are not checked.
+The CLI appends the source link to `PrivateNote` (`Memo` for CreditCardPayment) when absent, keeping any existing note. The `delete` and `void` commands and reads are not checked.
 
 ```bash
 qbo create RefundReceipt --source https://t.me/c/1111111111/1200 < refund.json

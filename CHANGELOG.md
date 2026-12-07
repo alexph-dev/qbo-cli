@@ -4,6 +4,10 @@
 
 - Feature: staff-cash booking guard. `create`, `update` and `raw POST` refuse a transaction (including `batch` items) whose body, or stored transaction when updating, references a staff-cash account unless `--source` links a message in an allowlisted chat, and append that link to `PrivateNote`. Enabled per profile by `staff_cash_account_pattern` and `staff_cash_chats`.
 - The optional per-profile `staff_cash_receipt_chats` allowlist accepts guest-cash confirmations for Payment and SalesReceipt creates when `DepositToAccountRef` is the only staff-cash reference. All other staff-cash writes require a source from `staff_cash_chats`, including updates and strict items in mixed batches.
+- Staff-cash guard also covers CreditCardPayment (source link appended to `Memo`) and VendorCredit.
+- Raw and batch `delete`/`void` skip the staff-cash guard only for an exact lowercase `operation=delete|void` with a bare `Id`/`SyncToken`/`sparse` payload, and `void` only on Invoice, Payment, SalesReceipt and BillPayment. Case-changed or percent-encoded operations and money-carrying payloads are guarded.
+- A sparse update sending `"PrivateNote": null` keeps the stored note when the source link is appended.
+- Breaking: a `~/.qbo/config.json` that is not a valid JSON object now stops the CLI instead of being ignored, so a broken file cannot silently disable the staff-cash guard.
 
 ## 0.9.0 (2026-04-11)
 

@@ -48,6 +48,12 @@ def _fake_request(method, path, params=None, json_body=None, raw_response=False)
     if method == "GET" and path in {"payment/8", "salesreceipt/8"}:
         entity = "Payment" if path == "payment/8" else "SalesReceipt"
         return {entity: {"Id": "8", "DepositToAccountRef": {"value": "90003"}}}
+    if method == "GET" and path == "purchase/7":
+        return {"Purchase": {"Id": "7", "AccountRef": {"value": "90003"}}}
+    if method == "GET" and path == "vendorcredit/9":
+        return {"VendorCredit": {"Id": "9", "PrivateNote": "stored note"}}
+    if method == "GET" and path == "creditcardpayment/9":
+        return {"CreditCardPayment": {"Id": "9", "Memo": "stored memo", "BankAccountRef": {"value": "90003"}}}
     if method == "GET":
         return {"Purchase": {"Id": "9", "PrivateNote": "stored note"}}
     return {"echo": json_body}
@@ -73,6 +79,33 @@ def _run(handler, client, fake_config, fake_token_mgr, body, **args):
         patch("qbo_cli.commands._read_optional_stdin_json", return_value=body),
     ):
         handler(make_args(output="json", **args), fake_config, fake_token_mgr)
+
+
+BARE_REF = {"Id": "5", "SyncToken": "0"}
+
+
+def _credit_card_payment(account_id: str, memo: str | None = None) -> dict:
+    body: dict = {
+        "BankAccountRef": {"value": account_id},
+        "CreditCardAccountRef": {"value": "90008"},
+        "Amount": 500,
+    }
+    if memo is not None:
+        body["Memo"] = memo
+    return body
+
+
+def _vendor_credit(account_id: str) -> dict:
+    return {
+        "VendorRef": {"value": "1"},
+        "Line": [
+            {
+                "Amount": 500,
+                "DetailType": "AccountBasedExpenseLineDetail",
+                "AccountBasedExpenseLineDetail": {"AccountRef": {"value": account_id}},
+            }
+        ],
+    }
 
 
 def _refund_receipt(account_id: str, note: str | None = None) -> dict:
@@ -219,6 +252,57 @@ class TestRefuse:
             )
         assert _writes(client) == []
 
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "purchase?Operation=void",
+            "purchase?operation=VOID",
+            "purchase?%6fperation=void",
+            "purchase?operation=void",
+            "purchase?operation=delete",
+            "purchase?operation=delete&%4Fperation=delete",
+            "payment?operation=Void",
+        ],
+    )
+    def test_raw_delete_or_void_with_money_payload_refused(self, client, fake_config, fake_token_mgr, path):
+        with pytest.raises(SystemExit):
+            _run(cmd_raw, client, fake_config, fake_token_mgr, _refund_receipt("90003"), method="POST", path=path)
+        assert _writes(client) == []
+
+    def test_raw_void_of_unvoidable_entity_refused(self, client, fake_config, fake_token_mgr):
+        with pytest.raises(SystemExit):
+            _run(
+                cmd_raw,
+                client,
+                fake_config,
+                fake_token_mgr,
+                {"Id": "7", "SyncToken": "1"},
+                method="POST",
+                path="purchase?operation=void",
+            )
+        assert _writes(client) == []
+
+    @pytest.mark.parametrize("operation", ["VOID", "void", "Delete", "delete"])
+    def test_batch_delete_or_void_with_money_payload_refused(self, client, fake_config, fake_token_mgr, operation):
+        body = {"BatchItemRequest": [{"bId": "1", "operation": operation, "Purchase": _refund_receipt("90003")}]}
+        with pytest.raises(SystemExit):
+            _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="batch")
+        assert _writes(client) == []
+
+    @pytest.mark.parametrize(
+        ("handler", "entity", "body"),
+        [
+            (cmd_create, "CreditCardPayment", _credit_card_payment("90003")),
+            (cmd_update, "CreditCardPayment", {"Id": "9", "SyncToken": "1", "sparse": True}),
+            (cmd_create, "VendorCredit", _vendor_credit("90003")),
+            (cmd_update, "VendorCredit", {"Id": "9", "SyncToken": "1", **_vendor_credit("90004")}),
+        ],
+    )
+    def test_new_entities_without_source_refused(self, client, fake_config, fake_token_mgr, handler, entity, body):
+        with pytest.raises(SystemExit):
+            _run(handler, client, fake_config, fake_token_mgr, body, entity=entity)
+        assert _writes(client) == []
+
 
 class TestAllow:
     def test_allowed_chat_writes_and_records_source(self, client, fake_config, fake_token_mgr):
@@ -285,7 +369,7 @@ class TestAllow:
     def test_batch_of_non_staff_items_allowed(self, client, fake_config, fake_token_mgr):
         body = {
             "BatchItemRequest": [
-                {"bId": "1", "operation": "delete", "Deposit": _refund_receipt("90003")},
+                {"bId": "1", "operation": "delete", "Deposit": BARE_REF},
                 {"bId": "2", "Query": "select * from Account"},
                 {"bId": "3", "operation": "create", "Deposit": _refund_receipt("90002")},
             ]
@@ -307,17 +391,62 @@ class TestAllow:
         _run(cmd_raw, client, fake_config, fake_token_mgr, _refund_receipt("90003"), method="POST", path="./deposit")
         assert [c.args[0] for c in client.request.call_args_list] == ["POST"]
 
-    def test_raw_void_not_guarded(self, client, fake_config, fake_token_mgr):
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [
+            ("salesreceipt?operation=void", BARE_REF),
+            ("payment?operation=void", BARE_REF),
+            ("invoice?operation=delete", BARE_REF),
+            ("purchase?operation=delete&minorversion=75", {"Purchase": {**BARE_REF, "sparse": True}}),
+        ],
+    )
+    def test_raw_bare_delete_or_void_not_guarded(self, client, fake_config, fake_token_mgr, path, body):
+        _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path=path)
+        assert [c.args[0] for c in client.request.call_args_list] == ["POST"]
+
+    def test_batch_bare_void_not_guarded(self, client, fake_config, fake_token_mgr):
+        body = {"BatchItemRequest": [{"bId": "1", "operation": "void", "Payment": BARE_REF}]}
+        _run(cmd_raw, client, fake_config, fake_token_mgr, body, method="POST", path="batch")
+        assert [c.args[0] for c in client.request.call_args_list] == ["POST"]
+
+    def test_sparse_update_with_null_note_keeps_stored_note(self, client, fake_config, fake_token_mgr):
+        body = {"Id": "9", "SyncToken": "1", "sparse": True, "PrivateNote": None}
+        _run(cmd_update, client, fake_config, fake_token_mgr, body, entity="Purchase", source=SLIP_CHAT_LINK)
+        (write,) = _writes(client)
+        assert write.kwargs["json_body"]["PrivateNote"] == f"stored note\n{SLIP_CHAT_LINK}"
+
+    def test_credit_card_payment_create_appends_to_memo(self, client, fake_config, fake_token_mgr):
+        body = _credit_card_payment("90003", memo="Card payoff")
+        _run(cmd_create, client, fake_config, fake_token_mgr, body, entity="CreditCardPayment", source=SLIP_CHAT_LINK)
+        (write,) = _writes(client)
+        assert write.kwargs["json_body"]["Memo"] == f"Card payoff\n{SLIP_CHAT_LINK}"
+        assert "PrivateNote" not in write.kwargs["json_body"]
+
+    @pytest.mark.parametrize("memo", [{}, {"Memo": None}])
+    def test_credit_card_payment_sparse_update_keeps_stored_memo(self, client, fake_config, fake_token_mgr, memo):
+        body = {"Id": "9", "SyncToken": "1", "sparse": True, **memo}
+        _run(cmd_update, client, fake_config, fake_token_mgr, body, entity="CreditCardPayment", source=SLIP_CHAT_LINK)
+        (write,) = _writes(client)
+        assert write.kwargs["json_body"]["Memo"] == f"stored memo\n{SLIP_CHAT_LINK}"
+
+    def test_vendor_credit_with_source_appends_to_private_note(self, client, fake_config, fake_token_mgr):
         _run(
-            cmd_raw,
+            cmd_create,
             client,
             fake_config,
             fake_token_mgr,
-            _refund_receipt("90003"),
-            method="POST",
-            path="salesreceipt?operation=void",
+            _vendor_credit("90003"),
+            entity="VendorCredit",
+            source=SLIP_CHAT_LINK,
         )
-        assert len(_writes(client)) == 1
+        (write,) = _writes(client)
+        assert write.kwargs["json_body"]["PrivateNote"] == SLIP_CHAT_LINK
+
+    def test_vendor_credit_update_with_source_appends_to_stored_note(self, client, fake_config, fake_token_mgr):
+        body = {"Id": "9", "SyncToken": "1", **_vendor_credit("90003")}
+        _run(cmd_update, client, fake_config, fake_token_mgr, body, entity="VendorCredit", source=SLIP_CHAT_LINK)
+        (write,) = _writes(client)
+        assert write.kwargs["json_body"]["PrivateNote"] == f"stored note\n{SLIP_CHAT_LINK}"
 
 
 class ReceiptRunner(Protocol):
@@ -668,7 +797,10 @@ class TestHelpers:
             ("POST", "/purchase/", "purchase"),
             ("post", "purchase?operation=update", "purchase"),
             ("POST", "purchase?operation=delete", None),
-            ("POST", "purchase?Operation=VOID", None),
+            ("POST", "payment?operation=void", None),
+            ("POST", "purchase?operation=void", "purchase"),
+            ("POST", "payment?Operation=VOID", "payment"),
+            ("POST", "payment?%6fperation=void", "payment"),
             ("POST", "batch?operation=delete", "batch"),
             ("POST", "x/../purchase", "x/../purchase"),
             ("POST", "../purchase", "../purchase"),
@@ -678,7 +810,10 @@ class TestHelpers:
         ],
     )
     def test_raw_write_target(self, method, path, target):
-        assert raw_write_target(method, path) == target
+        assert raw_write_target(method, path, BARE_REF) == target
+
+    def test_raw_write_target_delete_with_payload_is_guarded(self):
+        assert raw_write_target("POST", "purchase?operation=delete", _refund_receipt("90003")) == "purchase"
 
     def test_config_overrides(self, tmp_path: Path) -> None:
         """Read both allowlists and the pattern from the selected profile."""

@@ -66,14 +66,20 @@ def _reject_legacy_sandbox_env() -> None:
 
 
 def _load_profile_section(profile: str) -> dict:
-    """Read the named profile section from CONFIG_PATH; warn on legacy flat format."""
+    """Read the named profile section from CONFIG_PATH; warn on legacy flat format.
+
+    Raises:
+        SystemExit: Via ``die`` when the file exists but is not a JSON object,
+            so a broken file cannot silently disable profile settings.
+    """
     if not CONFIG_PATH.exists():
         return {}
     try:
         raw = json.loads(CONFIG_PATH.read_text())
-    except json.JSONDecodeError:
-        err_print("Warning: ~/.qbo/config.json is not valid JSON, ignoring.")
-        return {}
+    except json.JSONDecodeError as exc:
+        die(f"{CONFIG_PATH} is not valid JSON ({exc}). Fix or remove it.")
+    if not isinstance(raw, dict):
+        die(f"{CONFIG_PATH} must contain a JSON object.")
     if "client_id" in raw:
         err_print(
             "Warning: ~/.qbo/config.json uses legacy flat format.\n"

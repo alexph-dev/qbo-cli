@@ -90,7 +90,7 @@ def cmd_raw(args, config, token_mgr):
     body = None
     if args.method.upper() in ("POST", "PUT"):
         body = _read_optional_stdin_json()
-    target, create = raw_write_route(args.method, args.path)
+    target, create = raw_write_route(args.method, args.path, body)
     if body is not None and target is not None:
         guard_write(client, target, body, args.source, create=create)
     result = client.raw(args.method, args.path, body)

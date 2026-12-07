@@ -187,16 +187,23 @@ class TestConfigMissingFile:
         assert cfg.client_secret == ""
         assert cfg.redirect_uri == DEFAULT_REDIRECT
 
-    def test_graceful_fallback_invalid_json(self, tmp_path):
+    @pytest.mark.parametrize("content", ["not json {{{", "[]"])
+    def test_malformed_config_dies_even_with_env_credentials(self, tmp_path, capsys, content):
         config_file = tmp_path / "config.json"
-        config_file.write_text("not json {{{")
+        config_file.write_text(content)
+        env = {"QBO_CLIENT_ID": "env-id", "QBO_CLIENT_SECRET": "env-secret"}
         old = _clear_qbo_env()
         try:
-            with patch("qbo_cli.config.CONFIG_PATH", config_file):
-                cfg = Config(profile="prod")
+            with (
+                patch("qbo_cli.config.CONFIG_PATH", config_file),
+                patch.dict("os.environ", env, clear=False),
+                pytest.raises(SystemExit) as exc,
+            ):
+                Config(profile="prod")
         finally:
             _restore_env(old)
-        assert cfg.client_id == ""
+        assert exc.value.code == 1
+        assert str(config_file) in capsys.readouterr().err
 
 
 # ─── Legacy flat format ──────────────────────────────────────────────────────

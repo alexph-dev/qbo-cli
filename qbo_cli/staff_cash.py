@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote
 
 from qbo_cli.client import QBOClient
 from qbo_cli.errors import die
@@ -26,9 +26,13 @@ GUARDED_ENTITIES = frozenset(
         "payment",
         "billpayment",
         "bill",
+        "creditcardpayment",
+        "vendorcredit",
     }
 )
 UNGUARDED_OPERATIONS = frozenset({"delete", "void"})
+VOIDABLE_ENTITIES = frozenset({"invoice", "payment", "salesreceipt", "billpayment"})
+MEMO_NOTE_ENTITIES = frozenset({"creditcardpayment"})
 RECEIPT_ENTITIES = frozenset({"payment", "salesreceipt"})
 UPDATE_FIELDS = frozenset({"id", "synctoken", "sparse"})
 _PLAIN_PATH = re.compile(r"/?[A-Za-z]+(?:/[A-Za-z0-9]+)*/?")
@@ -110,14 +114,34 @@ def _stored(client: QBOClient, entity: str, txn: dict) -> dict:
     return {key.lower(): value for key, value in current.items()}.get(entity.lower(), {})
 
 
-def _append_source(txn: dict, stored: dict, source: str) -> None:
-    """Append ``source`` to PrivateNote (body's, else stored) unless already present."""
-    note = txn.get("PrivateNote")
+def _note_field(kind: str) -> str:
+    """Return the free-text note field of a lowercase entity name."""
+    return "Memo" if kind in MEMO_NOTE_ENTITIES else "PrivateNote"
+
+
+def _append_source(txn: dict, stored: dict, source: str, note_field: str) -> None:
+    """Append ``source`` to the note field (body's, else stored) unless already present."""
+    note = txn.get(note_field)
     if note is None:
-        note = stored.get("PrivateNote")
+        note = stored.get(note_field)
     note = note or ""
     if source not in note.split():
-        txn["PrivateNote"] = f"{note}\n{source}" if note else source
+        txn[note_field] = f"{note}\n{source}" if note else source
+
+
+def _is_unguarded_operation(entity: str, operation: object, body: object) -> bool:
+    """Return whether a delete/void needs no guard.
+
+    Only an exact lowercase ``delete`` or ``void`` whose payload carries nothing
+    but ``Id``, ``SyncToken`` and ``sparse`` qualifies; ``void`` additionally
+    needs an entity that supports it.
+    """
+    if operation not in UNGUARDED_OPERATIONS or not isinstance(body, dict):
+        return False
+    if operation == "void" and entity.lower() not in VOIDABLE_ENTITIES:
+        return False
+    txn = _unwrap(entity, body)
+    return bool(txn) and all(key.lower() in UPDATE_FIELDS for key in txn)
 
 
 def _guard_one(client: QBOClient, entity: str, body: dict, source: str | None, *, create: bool) -> None:
@@ -132,7 +156,9 @@ def _guard_one(client: QBOClient, entity: str, body: dict, source: str | None, *
     txn = _unwrap(entity, body)
     chat_id = chat_id_from_link(source) if source else None
     check_pattern = pattern if chat_id not in config.staff_cash_chats else None
-    stored = _stored(client, entity, txn) if check_pattern or (source and "PrivateNote" not in txn) else {}
+    note_field = _note_field(kind)
+    needs_stored = check_pattern or (source and txn.get(note_field) is None)
+    stored = _stored(client, entity, txn) if needs_stored else {}
     if check_pattern:
         refs = [*_account_refs(txn), *_account_refs(stored)]
         touched = _staff_cash_accounts(client, refs, re.compile(check_pattern)) if refs else {}
@@ -155,7 +181,7 @@ def _guard_one(client: QBOClient, entity: str, body: dict, source: str | None, *
                 + (f"; '{source}' is not in an allowed chat." if source else ".")
             )
     if source:
-        _append_source(txn, stored, source)
+        _append_source(txn, stored, source, note_field)
 
 
 def guard_write(
@@ -176,7 +202,8 @@ def guard_write(
     Args:
         client: API client (used for account and stored-object reads).
         entity: QBO entity name, or ``batch``.
-        body: Request body; PrivateNote is updated in place.
+        body: Request body; the note field (``Memo`` for CreditCardPayment,
+            otherwise ``PrivateNote``) is updated in place.
         source: ``--source`` link, if given.
         create: Whether the command and route permit a create. Each batch item
             derives this from its own operation.
@@ -192,38 +219,52 @@ def guard_write(
     if client.config.staff_cash_account_pattern and not (isinstance(items, list) and items):
         die("Refusing batch write: body has no BatchItemRequest items to check.")
     for item in items or []:
-        operation = str(item.get("operation", "")).lower()
-        if sum(key.lower() == "operation" for key in item) > 1:
-            operation = ""
-        if operation in UNGUARDED_OPERATIONS:
-            continue
+        operation = item.get("operation") if sum(key.lower() == "operation" for key in item) == 1 else None
+        create = str(operation).lower() == "create"
         for key, value in item.items():
-            if isinstance(value, dict):
-                _guard_one(client, key, value, source, create=operation == "create")
+            if isinstance(value, dict) and not _is_unguarded_operation(key, operation, value):
+                _guard_one(client, key, value, source, create=create)
 
 
-def raw_write_target(method: str, path: str) -> str | None:
+def raw_write_target(method: str, path: str, body: dict | None) -> str | None:
     """Return the entity path segment of a raw POST the guard must check.
 
     Args:
         method: HTTP method.
         path: API path after the realm, optionally with a query string.
+        body: Request body, if any.
 
     Returns:
         None for non-POST requests and pure delete/void operations on an entity.
         A path that is not plain letter/digit segments is returned whole, so the
         letters-only entity check refuses it while the guard is on.
     """
-    target, _ = raw_write_route(method, path)
+    target, _ = raw_write_route(method, path, body)
     return target
 
 
-def raw_write_route(method: str, path: str) -> tuple[str | None, bool]:
+def _raw_operation(query: str) -> str | None:
+    """Return the operation of a raw query string, matched exactly as sent.
+
+    Every ``&``-separated key that decodes to ``operation`` in any case counts;
+    a single literal ``operation=<value>`` pair yields ``<value>``, anything
+    else (duplicates, other case or percent-encoded spellings) yields None.
+    """
+    pairs = [pair.partition("=") for pair in query.split("&")]
+    operations = [(key, value) for key, _, value in pairs if unquote(key).lower() == "operation"]
+    if len(operations) != 1 or operations[0][0] != "operation":
+        return None
+    return operations[0][1]
+
+
+def raw_write_route(method: str, path: str, body: dict | None) -> tuple[str | None, bool]:
     """Classify a raw CLI route for the staff-cash guard.
 
     Args:
         method: HTTP method.
         path: API path after the realm, optionally with a query string.
+        body: Request body, if any; a delete/void is exempt only when the
+            body is a bare ``Id``/``SyncToken``/``sparse`` reference.
 
     Returns:
         Guard target and whether the route can create a top-level receipt.
@@ -236,10 +277,10 @@ def raw_write_route(method: str, path: str) -> tuple[str | None, bool]:
         return target, False
     route = target.strip("/")
     entity = route.split("/", 1)[0]
+    if entity.lower() != "batch" and _is_unguarded_operation(entity, _raw_operation(query), body):
+        return None, False
     params = parse_qsl(query, keep_blank_values=True)
     operations = [value.lower() for key, value in params if key.lower() == "operation"]
-    if entity.lower() != "batch" and len(operations) == 1 and operations[0] in UNGUARDED_OPERATIONS:
-        return None, False
     create = (
         route == entity
         and (not operations or operations == ["create"])
