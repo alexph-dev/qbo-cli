@@ -110,7 +110,10 @@ class QBOClient:
         if not resp.ok:
             err_print(f"API error {resp.status_code}: {_extract_error_detail(resp)}")
             sys.exit(1)
-        return resp.json()
+        try:
+            return resp.json()
+        except ValueError:
+            die(f"Invalid JSON in QBO API response (HTTP {resp.status_code}): {resp.text[:500]}")
 
     def query(self, sql: str, max_pages: int = DEFAULT_MAX_PAGES) -> list:
         """Run QBO query with auto-pagination."""
@@ -141,16 +144,23 @@ class QBOClient:
     def update(self, entity: str, body: dict) -> dict:
         return self.request("POST", entity.lower(), json_body=body)
 
-    def delete(self, entity: str, entity_id: str) -> dict:
+    def _mutate_by_id(self, entity: str, entity_id: str, operation: str) -> dict:
+        """Fetch the current record with its SyncToken and return the operation response."""
         current = self.get(entity, entity_id)
-        entity_data = current.get(entity, current)
-        return self.request("POST", entity.lower(), params={"operation": "delete"}, json_body=entity_data)
+        path = entity.lower()
+        entity_data = next(
+            (value for key, value in current.items() if key.lower() == path and isinstance(value, dict)),
+            current,
+        )
+        return self.request("POST", path, params={"operation": operation}, json_body=entity_data)
+
+    def delete(self, entity: str, entity_id: str) -> dict:
+        """Delete the entity by ID and return the API response."""
+        return self._mutate_by_id(entity, entity_id, "delete")
 
     def void(self, entity: str, entity_id: str) -> dict:
         """Void a transaction by ID (GET for SyncToken, then POST with operation=void)."""
-        current = self.get(entity, entity_id)
-        entity_data = current.get(entity, current)
-        return self.request("POST", entity.lower(), params={"operation": "void"}, json_body=entity_data)
+        return self._mutate_by_id(entity, entity_id, "void")
 
     def report(self, report_type: str, params: dict | None = None) -> dict:
         return self.request("GET", f"reports/{report_type}", params=params)
