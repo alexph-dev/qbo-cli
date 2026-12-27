@@ -4,23 +4,24 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import secrets
 import sys
 import time
+from argparse import Namespace
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import urlparse
 
 import requests
 
+from qbo_cli import auth_helpers as helpers
+from qbo_cli.auth_helpers import _build_auth_url as _build_auth_url
 from qbo_cli.config import Config
 from qbo_cli.constants import (
-    AUTH_URL,
     CONFIG_PATH,
     DEFAULT_REDIRECT,
     QBO_DIR,
     REFRESH_EXPIRY_WARN_DAYS,
-    REFRESH_MARGIN_SEC,
-    SCOPE,
     TOKEN_URL,
 )
 from qbo_cli.errors import die, err_print
@@ -30,7 +31,7 @@ from qbo_cli.output import output
 class TokenManager:
     """Thread-safe, file-locked token storage with auto-refresh."""
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config) -> None:
         self.config = config
         self._tokens: dict | None = None
 
@@ -49,19 +50,15 @@ class TokenManager:
         try:
             tokens = json.loads(tp.read_text())
         except json.JSONDecodeError:
+            tokens = None
+        if not isinstance(tokens, dict):
             die(f"Token file corrupted. Delete {tp} and re-run: qbo auth init")
         self._tokens = tokens
         return tokens
 
-    def save(self, tokens: dict):
-        """Atomic write: temp file → rename. Permissions set before rename."""
-        tp = self.config.tokens_path
-        QBO_DIR.mkdir(parents=True, exist_ok=True)
-        QBO_DIR.chmod(0o700)
-        tmp = tp.with_suffix(".tmp")
-        tmp.write_text(json.dumps(tokens, indent=2))
-        tmp.chmod(0o600)  # set permissions BEFORE rename to avoid exposure window
-        tmp.rename(tp)
+    def save(self, tokens: dict) -> None:
+        """Persist tokens privately and cache them only after successful replacement."""
+        helpers._atomic_write_json(self.config.tokens_path, tokens, dir_path=QBO_DIR)
         self._tokens = tokens
 
     def get_valid_token(self) -> str:
@@ -80,10 +77,9 @@ class TokenManager:
         """
         return self._locked_refresh(self.load())
 
-    def _warn_refresh_expiry(self, tokens: dict):
+    def _warn_refresh_expiry(self, tokens: dict) -> None:
         """Warn to stderr if refresh token is nearing expiry."""
-        refresh_exp = tokens.get("refresh_expires_at", 0)
-        days_left = (refresh_exp - time.time()) / 86400
+        days_left = helpers._refresh_days_remaining(tokens)
         if 0 < days_left < REFRESH_EXPIRY_WARN_DAYS:
             err_print(
                 f"⚠ Refresh token expires in {days_left:.1f} days. "
@@ -95,8 +91,9 @@ class TokenManager:
         lock_path = self.config.tokens_path.with_suffix(".lock")
         QBO_DIR.mkdir(parents=True, exist_ok=True)
 
-        with open(lock_path, "w") as lock_file:
-            lock_path.chmod(0o600)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(fd, "r+") as lock_file:
+            os.chmod(lock_path, 0o600)
             fcntl.flock(lock_file, fcntl.LOCK_EX)
             try:
                 # Re-read — another process may have refreshed
@@ -117,8 +114,9 @@ class TokenManager:
             failure_label="Token refresh",
         )
         self._die_on_refresh_error(resp)
-        return _build_token_envelope(
-            resp.json(),
+        return _decode_token_response(
+            resp,
+            "Token refresh",
             realm_id=tokens.get("realm_id", self.config.realm_id),
             created_at=tokens.get("created_at", time.time()),
         )
@@ -136,7 +134,7 @@ class TokenManager:
         if not resp.ok:
             die(f"Code exchange failed (HTTP {resp.status_code}): {resp.text[:500]}")
 
-        tokens = _build_token_envelope(resp.json(), realm_id=realm_id, created_at=time.time())
+        tokens = _decode_token_response(resp, "Code exchange", realm_id=realm_id, created_at=time.time())
         self.save(tokens)
         return tokens
 
@@ -153,7 +151,6 @@ class TokenManager:
             die(f"Network error during {failure_label.lower()}. Check your connection.")
         except requests.Timeout:
             die(f"Timeout during {failure_label.lower()}. Intuit OAuth may be down.")
-        return None  # unreachable — die() exits
 
     @staticmethod
     def _die_on_refresh_error(resp: requests.Response) -> None:
@@ -176,27 +173,27 @@ class TokenManager:
 
 
 def _is_token_fresh(tokens: dict) -> bool:
-    """Return True when the access token is still within the refresh margin."""
-    expires_at = tokens.get("expires_at", 0)
-    return time.time() < expires_at - REFRESH_MARGIN_SEC
+    """Check freshness using the current time."""
+    return helpers._is_token_fresh(tokens)
 
 
 def _build_token_envelope(data: dict, *, realm_id: str, created_at: float) -> dict:
-    """Build the on-disk token envelope from an Intuit token response."""
-    now = time.time()
-    return {
-        "access_token": data["access_token"],
-        "refresh_token": data["refresh_token"],
-        "expires_at": now + data["expires_in"],
-        "refresh_expires_at": now + data.get("x_refresh_token_expires_in", 8640000),
-        "realm_id": realm_id,
-        "token_type": data.get("token_type", "bearer"),
-        "created_at": created_at,
-        "refreshed_at": now,
-    }
+    """Build the stored token envelope using the current time."""
+    return helpers._build_token_envelope(data, realm_id=realm_id, created_at=created_at)
 
 
-def cmd_auth_init(args, config, token_mgr):
+def _decode_token_response(resp: requests.Response, failure_label: str, *, realm_id: str, created_at: float) -> dict:
+    """Translate malformed OAuth success responses into CLI errors."""
+    try:
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("Expected a JSON object")
+        return _build_token_envelope(data, realm_id=realm_id, created_at=created_at)
+    except (ValueError, KeyError):
+        die(f"{failure_label} failed: invalid token response from Intuit.")
+
+
+def cmd_auth_init(args: Namespace, config: Config, token_mgr: TokenManager) -> None:
     """Interactive OAuth authorization flow."""
     config.validate()
     oauth_state = secrets.token_hex(16)
@@ -213,78 +210,58 @@ def cmd_auth_init(args, config, token_mgr):
     err_print(f"  Refresh token expires: {time.ctime(tokens['refresh_expires_at'])}")
 
 
-def _build_auth_url(config: Config, oauth_state: str) -> str:
-    """Construct the Intuit authorization URL with the given CSRF state."""
-    params = urlencode(
-        {
-            "client_id": config.client_id,
-            "scope": SCOPE,
-            "redirect_uri": config.redirect_uri,
-            "response_type": "code",
-            "state": oauth_state,
-        }
-    )
-    return f"{AUTH_URL}?{params}"
-
-
 def _read_manual_callback(auth_url: str, expected_state: str) -> tuple:
     """Print auth URL, read pasted redirect URL from stdin, validate and parse it."""
     print(f"Open this URL in a browser:\n\n{auth_url}\n", file=sys.stderr)
     print("After authorizing, paste the full redirect URL here:", file=sys.stderr)
-    parsed = parse_qs(urlparse(input().strip()).query)
-    try:
-        code = parsed["code"][0]
-        realm_id = parsed["realmId"][0]
-    except (KeyError, IndexError):
-        die("Could not parse code and realmId from the redirect URL.")
-    if parsed.get("state", [None])[0] != expected_state:
+    code, realm_id, error = helpers._parse_callback_query(urlparse(input().strip()).query, expected_state)
+    if error == "state":
         die("OAuth state mismatch — possible CSRF. Try again.")
+    if code is None or realm_id is None:
+        die("Could not parse code and realmId from the redirect URL.")
     return code, realm_id
 
 
 def _run_callback_server(auth_url: str, config: Config, port: int, expected_state: str) -> tuple:
     """Start temp HTTP server, print auth URL, wait for callback."""
-    result = {}
+    result: tuple[str, str] | None = None
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            qs = parse_qs(urlparse(self.path).query)
-            if qs.get("state", [None])[0] != expected_state:
+        """Capture the first valid OAuth redirect."""
+
+        def do_GET(self) -> None:
+            """Respond to a redirect and retain only validated credentials."""
+            nonlocal result
+            code, realm_id, error = helpers._parse_callback_query(urlparse(self.path).query, expected_state)
+            if code is None or realm_id is None:
                 self.send_response(400)
                 self.end_headers()
-                self.wfile.write(b"State mismatch - possible CSRF. Try again.")
+                if error == "parameters":
+                    self.wfile.write(b"Missing code or realmId parameter")
+                else:
+                    self.wfile.write(b"State mismatch - possible CSRF. Try again.")
                 return
-            if "code" in qs:
-                result["code"] = qs["code"][0]
-                result["realm_id"] = qs["realmId"][0]
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b"<h1>Authorization successful!</h1><p>You can close this tab.</p>")
-            else:
-                self.send_response(400)
-                self.end_headers()
-                self.wfile.write(b"Missing code parameter")
+            result = code, realm_id
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"<h1>Authorization successful!</h1><p>You can close this tab.</p>")
 
-        def log_message(self, *args):
-            pass
+        def log_message(self, *args: object) -> None:
+            """Suppress request logs containing authorization codes."""
 
-    server = HTTPServer(("127.0.0.1", port), Handler)
-    err_print(f"Open this URL in a browser:\n\n{auth_url}\n")
-    err_print(f"Waiting for callback on port {port}... (5 min timeout)")
-
-    server.timeout = 30  # per-request timeout
-    deadline = time.time() + 300  # 5 min total deadline
-    while "code" not in result:
-        if time.time() > deadline:
-            server.server_close()
-            die("Timed out waiting for OAuth callback (5 min). Try again or use --manual mode.")
-        server.handle_request()
-
-    server.server_close()
-    return result["code"], result["realm_id"]
+    with HTTPServer(("127.0.0.1", port), Handler) as server:
+        err_print(f"Open this URL in a browser:\n\n{auth_url}\n")
+        err_print(f"Waiting for callback on port {port}... (5 min timeout)")
+        server.timeout = 30
+        deadline = time.time() + 300
+        while result is None:
+            if time.time() > deadline:
+                die("Timed out waiting for OAuth callback (5 min). Try again or use --manual mode.")
+            server.handle_request()
+    return result
 
 
-def cmd_auth_status(args, config, token_mgr):
+def cmd_auth_status(args: Namespace, config: Config, token_mgr: TokenManager) -> None:
     """Show token status for active profile."""
     tokens = token_mgr.load()
     info = _build_token_status(config, tokens)
@@ -292,30 +269,18 @@ def cmd_auth_status(args, config, token_mgr):
 
 
 def _build_token_status(config: Config, tokens: dict) -> dict:
-    """Compose the human-readable token status payload for a profile."""
-    now = time.time()
-    access_exp = tokens.get("expires_at", 0)
-    refresh_exp = tokens.get("refresh_expires_at", 0)
-    return {
-        "profile": config.profile,
-        "sandbox": config.sandbox,
-        "realm_id": tokens.get("realm_id"),
-        "access_token_valid": access_exp > now,
-        "access_token_expires": time.ctime(access_exp),
-        "access_token_remaining_min": max(0, round((access_exp - now) / 60, 1)),
-        "refresh_token_expires": time.ctime(refresh_exp),
-        "refresh_token_remaining_days": max(0, round((refresh_exp - now) / 86400, 1)),
-        "last_refreshed": time.ctime(tokens.get("refreshed_at", 0)),
-    }
+    """Build status using the current time."""
+    return helpers._build_token_status(config, tokens)
 
 
-def cmd_auth_refresh(args, config, token_mgr):
+def cmd_auth_refresh(args: Namespace, config: Config, token_mgr: TokenManager) -> None:
+    """Refresh the active profile if needed."""
     config.validate()
     token_mgr.refresh_if_needed()
     err_print("✓ Token refreshed successfully")
 
 
-def cmd_auth_setup(args, config, token_mgr):
+def cmd_auth_setup(args: Namespace, config: Config, token_mgr: TokenManager) -> None:
     """Interactive config setup — creates/updates ~/.qbo/config.json with profiled format."""
     profile = config.profile
     _print_setup_header(profile)
@@ -333,6 +298,7 @@ def cmd_auth_setup(args, config, token_mgr):
 
 
 def _print_setup_header(profile: str) -> None:
+    """Describe the setup prompts."""
     print(f"QuickBooks Online CLI — Setup (profile: {profile})")
     print("=" * 40)
     print()
@@ -345,25 +311,16 @@ def _load_all_profiles() -> dict:
     """Load full config file (all profiles), migrating legacy flat shape under 'prod'."""
     if not CONFIG_PATH.exists():
         return {}
-    try:
-        raw = json.loads(CONFIG_PATH.read_text())
-    except json.JSONDecodeError:
-        return {}
-    if "client_id" in raw:
+    profiles, migrated = helpers._parse_profiles_json(CONFIG_PATH.read_text())
+    if migrated:
         err_print("Migrating from legacy flat config to profiled format.")
-        return {"prod": raw}
-    return raw
+    return profiles
 
 
 def _prompt_with_hint(label: str, current: str, *, secret: bool = False) -> str:
     """Prompt for ``label``, showing ``current`` as the default hint (masked when secret)."""
-    if current and secret:
-        display = current[:4] + "..." + current[-4:] if len(current) > 12 else "***"
-        hint = f" [{display}]"
-    elif current:
-        hint = f" [{current}]"
-    else:
-        hint = ""
+    display = helpers._format_secret_hint(current) if secret else current
+    hint = f" [{display}]" if display else ""
     val = input(f"{label}{hint}: ").strip()
     return val if val else current
 
@@ -377,36 +334,17 @@ def _collect_setup_credentials(existing: dict) -> tuple:
 
 
 def _build_profile_section(existing: dict, profile: str, creds: tuple) -> dict:
-    """Assemble a profile section, preserving realm, sandbox and booking rules."""
-    client_id, client_secret, redirect_uri = creds
-    section: dict = {
-        "client_id": client_id,
-        "client_secret": client_secret,
-        "redirect_uri": redirect_uri,
-    }
-    if existing.get("realm_id"):
-        section["realm_id"] = existing["realm_id"]
-    if existing.get("sandbox"):
-        section["sandbox"] = existing["sandbox"]
-    elif profile == "dev":
-        section["sandbox"] = True
-    for key in ("staff_cash_account_pattern", "staff_cash_chats", "staff_cash_receipt_chats"):
-        if key in existing:
-            section[key] = existing[key]
-    return section
+    """Build a profile while preserving existing booking settings."""
+    return helpers._build_profile_section(existing, profile, creds)
 
 
 def _write_profiles_atomic(all_profiles: dict) -> None:
     """Write the full config file atomically with restrictive permissions."""
-    QBO_DIR.mkdir(parents=True, exist_ok=True)
-    QBO_DIR.chmod(0o700)
-    tmp = CONFIG_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(all_profiles, indent=2) + "\n")
-    tmp.chmod(0o600)
-    tmp.rename(CONFIG_PATH)
+    helpers._atomic_write_json(CONFIG_PATH, all_profiles, dir_path=QBO_DIR, trailing_newline=True)
 
 
 def _print_setup_next_steps(profile: str) -> None:
+    """Show profile-specific authorization commands."""
     profile_flag = f"--profile {profile} " if profile != "prod" else ""
     print()
     print(f"✓ Config saved to {CONFIG_PATH} (profile: {profile})")

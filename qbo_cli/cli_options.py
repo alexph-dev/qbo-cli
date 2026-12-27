@@ -39,15 +39,15 @@ def _parse_date(value: str) -> str:
     value = value.strip()
     # Already ISO
     if re.match(r"^\d{4}-\d{2}-\d{2}$", value):
-        datetime.strptime(value, "%Y-%m-%d")  # validate
-        return value
+        with contextlib.suppress(ValueError):
+            datetime.strptime(value, "%Y-%m-%d")
+            return value
     # DD.MM.YYYY or DD/MM/YYYY
     for sep, fmt in [(".", "%d.%m.%Y"), ("/", "%d/%m/%Y")]:
         if sep in value:
             with contextlib.suppress(ValueError):
                 return datetime.strptime(value, fmt).strftime("%Y-%m-%d")
     die(f"Cannot parse date '{value}'. Use YYYY-MM-DD or DD.MM.YYYY.")
-    return ""  # unreachable
 
 
 def _emit_result(result, args) -> None:
