@@ -167,28 +167,51 @@ def _parse_gl_rows(rows_obj: dict) -> list[GLSection]:
     return sections
 
 
-def _build_section_index(sections: list[GLSection]) -> dict[str, GLSection]:
-    """Build flat name/id→section dict for O(1) lookups.
+class _SectionIndex(dict[str, GLSection]):
+    """Name lookup with a separate namespace for account IDs."""
 
-    Keys by both name and id to handle name collisions across hierarchy levels."""
-    index = {}
-    for s in sections:
-        index[s.name] = s
-        if s.id:
-            index[s.id] = s
-        index.update(_build_section_index(s.children))
+    def __init__(self) -> None:
+        super().__init__()
+        self.by_id: dict[str, GLSection] = {}
+
+
+def _build_section_index(sections: list[GLSection]) -> _SectionIndex:
+    """Index all nested sections by name and account ID in one traversal."""
+    index = _SectionIndex()
+
+    def walk(items: list[GLSection]) -> None:
+        for section in items:
+            index[section.name] = section
+            if section.id:
+                index.by_id[section.id] = section
+            walk(section.children)
+
+    walk(sections)
     return index
 
 
-def _find_gl_section(section_idx: dict[str, GLSection], name: str, acct_id: str = "") -> GLSection | None:
-    """Find a GL section by id (preferred) or name, with suffix-match fallback."""
-    if acct_id and acct_id in section_idx:
-        return section_idx[acct_id]
-    if name in section_idx:
-        return section_idx[name]
-    for key in section_idx:
-        if key.endswith(f" {name}"):
-            return section_idx[key]
+def _id_conflicts(section: GLSection, acct_id: str) -> bool:
+    """Return True when both account IDs are present and differ."""
+    return bool(acct_id and section.id and section.id != acct_id)
+
+
+def _find_gl_section(
+    section_idx: dict[str, GLSection], name: str, acct_id: str = ""
+) -> GLSection | None:
+    """Find a GL section by ID, or by exact/suffix name without conflicting IDs."""
+    if acct_id and isinstance(section_idx, _SectionIndex):
+        match = section_idx.by_id.get(acct_id)
+        if match is not None:
+            return match
+
+    match = section_idx.get(name)
+    if match is not None and not _id_conflicts(match, acct_id):
+        return match
+
+    suffix = f" {name}"
+    for key, section in section_idx.items():
+        if key.endswith(suffix) and not _id_conflicts(section, acct_id):
+            return section
     return None
 
 

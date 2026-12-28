@@ -11,6 +11,7 @@ from qbo_cli.gl_report import (
     GLTransaction,
     _build_section_index,
     _collapse_tree,
+    _compute_subtotal,
     _find_gl_section,
     _serialize_txn,
 )
@@ -258,14 +259,14 @@ class TestBuildSectionIndex:
 
     def test_id_lookup(self):
         idx = _build_section_index(self._make_sections())
-        assert "100" in idx
-        assert idx["100"].name == "Revenue"
+        assert "100" in idx.by_id
+        assert idx.by_id["100"].name == "Revenue"
 
     def test_nested_children_indexed(self):
         idx = _build_section_index(self._make_sections())
         assert "Consulting" in idx
-        assert "101" in idx
-        assert idx["101"].name == "Consulting"
+        assert "101" in idx.by_id
+        assert idx.by_id["101"].name == "Consulting"
 
 
 # ─── _find_gl_section ────────────────────────────────────────────────────────
@@ -308,3 +309,58 @@ class TestFindGlSection:
         result = _find_gl_section(idx, "Consulting", "")
         assert result is not None
         assert result.name == "Other Consulting"
+
+    def test_same_name_only_one_active_individual_and_combined_totals(self) -> None:
+        """Count electricity only for the villa with activity."""
+        active_sub = GLSection("Electricity", "201")
+        active_sub.direct_amount = 450.0
+        active_sub.direct_count = 2
+        villa_a_gl = GLSection("Villa A", "200")
+        villa_a_gl.children = [active_sub]
+        idx = _build_section_index([villa_a_gl])
+
+        active_node = {"name": "Electricity", "id": "201", "children": []}
+        inactive_node = {"name": "Electricity", "id": "202", "children": []}
+        villa_a_node = {"name": "Villa A", "id": "200", "children": [active_node]}
+        villa_b_node = {"name": "Villa B", "id": "300", "children": [inactive_node]}
+        combined_node = {
+            "name": "Owner Expenses",
+            "id": "10",
+            "children": [villa_a_node, villa_b_node],
+        }
+
+        assert _compute_subtotal(idx, active_node) == (450.0, 2)
+        assert _compute_subtotal(idx, inactive_node) == (0.0, 0)
+        assert _compute_subtotal(idx, villa_a_node) == (450.0, 2)
+        assert _compute_subtotal(idx, villa_b_node) == (0.0, 0)
+        assert _compute_subtotal(idx, combined_node) == (450.0, 2)
+
+    def test_conflicting_id_does_not_fall_back_to_suffix_match(self) -> None:
+        """Reject a conflicting ID even on a suffix match."""
+        active = GLSection("5100 Electricity", "201")
+        idx = _build_section_index([active])
+
+        assert _find_gl_section(idx, "Electricity", "201") is active
+        assert _find_gl_section(idx, "Electricity", "202") is None
+        assert _find_gl_section(idx, "Electricity", "") is active
+
+    def test_separate_id_and_name_indexes_avoid_key_collision(self) -> None:
+        """Keep numeric account names independent of IDs."""
+        revenue = GLSection("Revenue", "100")
+        numeric_name = GLSection("100", "200")
+        idx = _build_section_index([revenue, numeric_name])
+
+        assert _find_gl_section(idx, "Revenue", "100") is revenue
+        assert _find_gl_section(idx, "100", "200") is numeric_name
+        assert _find_gl_section(idx, "100", "") is numeric_name
+
+        id_only_idx = _build_section_index([revenue])
+        assert _find_gl_section(id_only_idx, "100", "") is None
+
+    def test_id_lookup_preserves_idless_section_name_match(self) -> None:
+        """Allow name fallback when the report omits the account ID."""
+        idless = GLSection("Legacy Account", "")
+        idx = _build_section_index([idless])
+
+        assert _find_gl_section(idx, "Legacy Account", "300") is idless
+        assert _find_gl_section(idx, "Legacy Account", "") is idless
