@@ -128,7 +128,7 @@ def test_non_json_success(
     response = Mock(ok=True, status_code=200, text="<html>" + "x" * 500)
     response.json.side_effect = ValueError
 
-    with patch("qbo_cli.client.requests.request", return_value=response), pytest.raises(SystemExit) as error:
+    with patch("requests.Session.request", return_value=response), pytest.raises(SystemExit) as error:
         client.request("GET", "invoice/42")
 
     assert error.value.code == 1

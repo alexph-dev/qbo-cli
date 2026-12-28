@@ -26,6 +26,7 @@ from qbo_cli.constants import (
 )
 from qbo_cli.errors import die, err_print
 from qbo_cli.output import output
+from qbo_cli.transport import CONNECT_TIMEOUT, RetrySession
 
 
 class TokenManager:
@@ -141,12 +142,13 @@ class TokenManager:
     def _post_token_endpoint(self, payload: dict, *, failure_label: str) -> requests.Response:
         """POST to Intuit token endpoint with shared error handling."""
         try:
-            return requests.post(
-                TOKEN_URL,
-                data=payload,
-                auth=(self.config.client_id, self.config.client_secret),
-                timeout=30,
-            )
+            with RetrySession() as session:
+                return session.post(
+                    TOKEN_URL,
+                    data=payload,
+                    auth=(self.config.client_id, self.config.client_secret),
+                    timeout=(CONNECT_TIMEOUT, 30),
+                )
         except requests.ConnectionError:
             die(f"Network error during {failure_label.lower()}. Check your connection.")
         except requests.Timeout:
