@@ -33,7 +33,7 @@ def post(monkeypatch: pytest.MonkeyPatch) -> Mock:
     request = Mock()
     request.return_value.status_code = 200
     request.return_value.json.return_value = RESPONSE
-    monkeypatch.setattr(auth.requests, "post", request)
+    monkeypatch.setattr(requests.Session, "request", request)
     return request
 
 
@@ -255,10 +255,12 @@ def test_locked_refresh(manager: TokenManager, post: Mock) -> None:
     assert stored["refresh_expires_at"] == stored["refreshed_at"] + 7200
     assert manager._locked_refresh(stale) == "new"
     post.assert_called_once_with(
+        "POST",
         TOKEN_URL,
         data={"grant_type": "refresh_token", "refresh_token": "old"},
         auth=(manager.config.client_id, manager.config.client_secret),
-        timeout=30,
+        json=None,
+        timeout=(6, 30),
     )
 
 
@@ -266,10 +268,12 @@ def test_exchange(manager: TokenManager, post: Mock) -> None:
     """Exchange the code with the configured redirect and persist the envelope."""
     tokens = manager.exchange_code("abc", "42")
     post.assert_called_once_with(
+        "POST",
         TOKEN_URL,
         data={"grant_type": "authorization_code", "code": "abc", "redirect_uri": manager.config.redirect_uri},
         auth=(manager.config.client_id, manager.config.client_secret),
-        timeout=30,
+        json=None,
+        timeout=(6, 30),
     )
     assert tokens == manager.load()
     assert tokens["realm_id"] == "42"

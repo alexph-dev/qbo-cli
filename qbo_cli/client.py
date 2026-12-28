@@ -17,6 +17,7 @@ from qbo_cli.constants import (
     SANDBOX_BASE,
 )
 from qbo_cli.errors import die, err_print
+from qbo_cli.transport import CONNECT_TIMEOUT, RetrySession
 
 _PAGINATION_HINT = re.compile(
     r"'(?:[^'\\]|\\.|'')*'|\b(?P<pagination>MAXRESULTS|STARTPOSITION)\b",
@@ -49,6 +50,7 @@ class QBOClient:
     def __init__(self, config: Config, token_mgr: TokenManager):
         self.config = config
         self.token_mgr = token_mgr
+        self._session = RetrySession()
 
     def _auth_headers(self, token: str) -> dict:
         return {
@@ -66,15 +68,15 @@ class QBOClient:
         return f"{base}/{realm}"
 
     def _http_call(self, method: str, url: str, token: str, params: dict, json_body: dict | None) -> requests.Response:
-        """Single HTTP call to QBO; converts network failures into die()."""
+        """Call QBO over the shared session; converts network failures into die()."""
         try:
-            return requests.request(
+            return self._session.request(
                 method,
                 url,
                 headers=self._auth_headers(token),
                 params=params,
                 json=json_body,
-                timeout=60,
+                timeout=(CONNECT_TIMEOUT, 60),
             )
         except requests.ConnectionError:
             die("Network error connecting to QBO API. Check your connection.")

@@ -47,7 +47,7 @@ class TestQueryPagination:
             responses.append(response)
         sql = f"SELECT * FROM Customer WHERE DisplayName = {literal}"
 
-        with patch("qbo_cli.client.requests.request", side_effect=responses) as http:
+        with patch("requests.Session.request", side_effect=responses) as http:
             results = client.query(sql)
 
         assert results == first_page + tail
@@ -75,7 +75,7 @@ class TestQueryPagination:
         response = MagicMock(status_code=200, ok=True)
         response.json.return_value = {"QueryResponse": {"Customer": rows}}
 
-        with patch("qbo_cli.client.requests.request", return_value=response) as http:
+        with patch("requests.Session.request", return_value=response) as http:
             results = client.query(sql)
 
         assert results == rows
@@ -102,7 +102,7 @@ class TestRetry401:
 
         fake_token_mgr._locked_refresh = MagicMock(return_value="new-token")
 
-        with patch("qbo_cli.client.requests.request", side_effect=[mock_401, mock_200]) as mock_req:
+        with patch("requests.Session.request", side_effect=[mock_401, mock_200]) as mock_req:
             result = client.request("GET", "customer/1")
 
         assert result == {"Customer": {"Id": "1"}}
@@ -134,7 +134,7 @@ class TestErrorFormatting:
         }
 
         with (
-            patch("qbo_cli.client.requests.request", return_value=mock_resp),
+            patch("requests.Session.request", return_value=mock_resp),
             pytest.raises(SystemExit),
         ):
             client.request("GET", "customer/999")
