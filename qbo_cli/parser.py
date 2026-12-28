@@ -90,6 +90,11 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     # ── create ──
     create_p = subs.add_parser("create", help="Create an entity (JSON on stdin)")
     create_p.add_argument("entity", help="Entity type")
+    create_p.add_argument(
+        "--request-id",
+        default=None,
+        help="Optional QBO requestid query parameter for idempotent retries",
+    )
     _add_source_arg(create_p)
     _add_output_arg(create_p)
 

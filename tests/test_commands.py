@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 from contextlib import ExitStack, suppress
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from qbo_cli.auth import TokenManager
 from qbo_cli.cli import _resolve_profile, main
@@ -692,6 +694,85 @@ class TestCmdCreateUpdate:
 
         data = json.loads(capsys.readouterr().out)
         assert data["Customer"]["Id"] == "99"
+
+    def test_cli_create_timeout_rerun_sends_identical_request_id(
+        self,
+        fake_config: Config,
+        fake_token_mgr: TokenManager,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Lost response then CLI rerun with same ID sends identical requestid."""
+        request_id = "pay-2026-12-28-001"
+        body = {"TotalAmt": 250.0, "CustomerRef": {"value": "1"}}
+        argv = [
+            "qbo",
+            "create",
+            "Payment",
+            "--request-id",
+            request_id,
+            "-o",
+            "json",
+        ]
+        ok_resp = MagicMock(status_code=200, ok=True)
+        ok_resp.json.return_value = {"Payment": {"Id": "501", "TotalAmt": 250.0}}
+
+        with (
+            patch("qbo_cli.cli.Config", return_value=fake_config),
+            patch("qbo_cli.cli.TokenManager", return_value=fake_token_mgr),
+            patch(
+                "qbo_cli.client.requests.request",
+                side_effect=[requests.Timeout("read timed out"), ok_resp],
+            ) as http,
+            patch.object(sys, "argv", argv),
+        ):
+            with (
+                patch.object(sys, "stdin", io.StringIO(json.dumps(body))),
+                pytest.raises(SystemExit) as first_exit,
+            ):
+                main()
+            first_err = capsys.readouterr().err
+
+            with patch.object(sys, "stdin", io.StringIO(json.dumps(body))):
+                main()
+            second_out = capsys.readouterr().out
+
+        assert first_exit.value.code == 1
+        assert "timed out" in first_err
+        assert json.loads(second_out) == {"Payment": {"Id": "501", "TotalAmt": 250.0}}
+        assert http.call_count == 2
+        first_call, second_call = http.call_args_list
+        assert first_call.args[0] == second_call.args[0] == "POST"
+        assert first_call.args[1] == second_call.args[1]
+        assert first_call.args[1].endswith("/payment")
+        assert first_call.kwargs["json"] == second_call.kwargs["json"] == body
+        assert first_call.kwargs["params"]["requestid"] == request_id
+        assert second_call.kwargs["params"]["requestid"] == request_id
+
+    def test_cli_create_without_request_id_omits_query_param(
+        self,
+        fake_config: Config,
+        fake_token_mgr: TokenManager,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """CLI create without --request-id omits requestid query parameter."""
+        body = {"PaymentType": "Cash", "TotalAmt": 75.0}
+        argv = ["qbo", "create", "Purchase", "-o", "json"]
+        ok_resp = MagicMock(status_code=200, ok=True)
+        ok_resp.json.return_value = {"Purchase": {"Id": "602"}}
+
+        with (
+            patch("qbo_cli.cli.Config", return_value=fake_config),
+            patch("qbo_cli.cli.TokenManager", return_value=fake_token_mgr),
+            patch("qbo_cli.client.requests.request", return_value=ok_resp) as http,
+            patch.object(sys, "argv", argv),
+            patch.object(sys, "stdin", io.StringIO(json.dumps(body))),
+        ):
+            main()
+
+        out = json.loads(capsys.readouterr().out)
+        assert out == {"Purchase": {"Id": "602"}}
+        http.assert_called_once()
+        assert "requestid" not in http.call_args.kwargs["params"]
 
 
 # ─── cmd_void ────────────────────────────────────────────────────────────────

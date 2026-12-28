@@ -140,8 +140,27 @@ class QBOClient:
     def get(self, entity: str, entity_id: str) -> dict:
         return self.request("GET", f"{entity.lower()}/{entity_id}")
 
-    def create(self, entity: str, body: dict) -> dict:
-        return self.request("POST", entity.lower(), json_body=body)
+    def create(
+        self, entity: str, body: dict, request_id: str | None = None
+    ) -> dict:
+        """Create an entity, optionally setting QBO's ``requestid`` query param.
+
+        Args:
+            entity: QBO entity type (e.g., ``Payment``, ``Purchase``).
+            body: JSON request payload.
+            request_id: Optional idempotency ID forwarded unchanged as ``requestid``.
+
+        Returns:
+            Parsed JSON response from QBO.
+        """
+        if request_id is None:
+            return self.request("POST", entity.lower(), json_body=body)
+        return self.request(
+            "POST",
+            entity.lower(),
+            params={"requestid": request_id},
+            json_body=body,
+        )
 
     def update(self, entity: str, body: dict) -> dict:
         return self.request("POST", entity.lower(), json_body=body)

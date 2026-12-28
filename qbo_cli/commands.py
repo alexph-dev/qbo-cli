@@ -48,7 +48,11 @@ def cmd_create(args, config, token_mgr):
     body = _read_stdin_json()
     client = _make_client(config, token_mgr)
     guard_write(client, args.entity, body, args.source, create=True)
-    result = client.create(args.entity, body)
+    request_id = getattr(args, "request_id", None)
+    if request_id is None:
+        result = client.create(args.entity, body)
+    else:
+        result = client.create(args.entity, body, request_id=request_id)
     _emit_result(result, args)
 
 
