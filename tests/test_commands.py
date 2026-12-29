@@ -720,7 +720,7 @@ class TestCmdCreateUpdate:
             patch("qbo_cli.cli.Config", return_value=fake_config),
             patch("qbo_cli.cli.TokenManager", return_value=fake_token_mgr),
             patch(
-                "qbo_cli.client.requests.request",
+                "requests.Session.request",
                 side_effect=[requests.Timeout("read timed out"), ok_resp],
             ) as http,
             patch.object(sys, "argv", argv),
@@ -763,7 +763,7 @@ class TestCmdCreateUpdate:
         with (
             patch("qbo_cli.cli.Config", return_value=fake_config),
             patch("qbo_cli.cli.TokenManager", return_value=fake_token_mgr),
-            patch("qbo_cli.client.requests.request", return_value=ok_resp) as http,
+            patch("requests.Session.request", return_value=ok_resp) as http,
             patch.object(sys, "argv", argv),
             patch.object(sys, "stdin", io.StringIO(json.dumps(body))),
         ):
